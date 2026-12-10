@@ -7,6 +7,8 @@ subscription, character credits, or cloud synthesis. Choose a narrator, audition
 a short passage, and render a book to M4B, MP3 or WAV for your preferred audiobook
 player.
 
+For a compact CLI cheat sheet and agent instructions, see [AGENTS.md](AGENTS.md).
+
 ## Quality-first full-book workflow
 
 After installing the Qwen and audit environments below, use the quality-profile
