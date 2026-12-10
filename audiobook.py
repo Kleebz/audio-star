@@ -119,6 +119,14 @@ def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
 
     book = book if book is not None else epub.read_epub(str(path))
     chapters = []
+    def is_text_document(item):
+        # Some EPUB generators incorrectly declare HTML spine resources as
+        # text/html rather than application/xhtml+xml. Ebooklib then exposes
+        # them as generic EpubItem objects, but they still contain readable
+        # local book text and belong to the publisher's spine.
+        return item is not None and (
+            item.get_type() == ITEM_DOCUMENT or item.media_type == "text/html"
+        ) and not isinstance(item, epub.EpubNav)
     def normalize_href(href):
         return posixpath.normpath(unquote(href))
 
@@ -151,13 +159,11 @@ def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
     for entry in book.spine:
         item_id, linear = entry if isinstance(entry, tuple) else (entry, "yes")
         item = book.get_item_with_id(item_id)
-        if (linear != "no" and item and item.get_type() == ITEM_DOCUMENT
-                and not isinstance(item, epub.EpubNav) and item_id not in seen):
+        if linear != "no" and is_text_document(item) and item_id not in seen:
             items.append(item)
             seen.add(item_id)
     if not book.spine:
-        items = [item for item in book.get_items_of_type(ITEM_DOCUMENT)
-                 if not isinstance(item, epub.EpubNav)]
+        items = [item for item in book.get_items() if is_text_document(item)]
     for idx, item in enumerate(items):
         item_name = normalize_href(item.get_name())
         if item_name in skip_documents or isinstance(item, epub.EpubCoverHtml):
@@ -179,7 +185,9 @@ def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
             if placeholder.get_text(strip=True).casefold() in ("[illustration]", "[image]"):
                 placeholder.decompose()
         title_tag = body.find(["h1", "h2", "h3"])
-        title = title_tag.get_text(" ", strip=True) if title_tag else f"Section {idx+1}"
+        page_number = re.fullmatch(r"page[_-]?(\d+)", Path(item.get_name()).stem, re.I)
+        title = (title_tag.get_text(" ", strip=True) if title_tag else
+                 f"Page {page_number.group(1)}" if page_number else f"Section {idx+1}")
         anchors = toc_anchors.get(item_name, {})
         markers = []
         if len(anchors) > 1:
@@ -598,7 +606,7 @@ def main() -> int:
         "preview": args.preview, "chapter": args.chapter,
     }
     if epub_book is not None:
-        settings["epub_text_extraction"] = "gutenberg-clean-v2"
+        settings["epub_text_extraction"] = "gutenberg-clean-html-v3"
     if replacements:
         # Source-first chunking keeps pronunciation replacements paired to
         # their original text; don't reuse a pre-change pronunciation cache.

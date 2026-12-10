@@ -216,6 +216,22 @@ class TestReadEpub:
         assert read_epub(path) == [("01_Chapter_One", "Chapter One\n\nFirst story."),
                                   ("02_Chapter_Two", "Chapter Two\n\nSecond story.")]
 
+    def test_nonstandard_html_media_type_in_spine(self, tmp_path):
+        from ebooklib import epub
+        path = tmp_path / "html-spine.epub"
+        book = epub.EpubBook()
+        book.set_identifier("html-spine-test")
+        book.set_title("Legacy HTML book")
+        book.set_language("en")
+        page = epub.EpubItem(uid="page2", file_name="page_2.html", media_type="text/html",
+                             content=b"<html><body><p>Actual book text.</p></body></html>")
+        book.add_item(page)
+        book.spine = [page]
+        book.add_item(epub.EpubNcx())
+        book.add_item(epub.EpubNav())
+        epub.write_epub(str(path), book)
+        assert read_epub(path) == [("01_Page_2", "Actual book text.")]
+
     def test_uses_heading_as_title(self, tmp_path):
         epub_path = tmp_path / "test.epub"
         _build_epub(epub_path, [

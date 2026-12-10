@@ -476,7 +476,9 @@ TXT headings beginning with Chapter, Part, Book, or Letter followed by an Arabic
 or Roman numeral are recognized. Explicit Project Gutenberg header/footer
 markers and marked EPUB boilerplate, page numbers and generic illustration
 placeholders are removed from narration. EPUB chapter order comes from its
-spine and in-document TOC anchors where available. DRM-protected
+spine and in-document TOC anchors where available. Legacy EPUB files that
+declare HTML rather than XHTML resources are also supported; page-based
+editions without a table of contents retain page-based navigation. DRM-protected
 files and scanned PDFs are not supported; convert readable documents to TXT
 or EPUB first.
 
