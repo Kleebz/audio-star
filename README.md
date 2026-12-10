@@ -368,20 +368,18 @@ for more voice and language information.
 
 ### Custom pronunciations
 
-A book-specific pronunciation dictionary is useful for uncommon names,
-archaic words and acronyms. For example, the supplied
-`samples/frankenstein_pronunciations.json` contains the dictionary pronunciation
-of [Genevese](https://www.collinsdictionary.com/us/dictionary/english/genevese) (from Geneva, not Genovese from Genoa). Create a JSON file such as `pronunciations.json`:
+A book-specific pronunciation dictionary is an optional fallback for uncommon
+names, archaic words and acronyms. Create a local JSON file such as
+`pronunciations.json`:
 
 ```json
 {
-  "Genevese": "Jen-uh-veez",
   "TUI": "T U I"
 }
 ```
 
 ```sh
-python audiobook.py frankenstein_short.txt --pronunciations pronunciations.json --preview
+./render_book.sh book.epub --pronunciations pronunciations.json --preview
 ```
 
 Replacements are case-sensitive, match whole words or phrases, and affect the
@@ -389,8 +387,8 @@ spoken text only. Experiment with spellings in previews for each engine.
 `design_voice.py --pronunciations FILE` supports the same dictionary and
 saves the exact synthesis text separately when a correction is applied.
 Phonetic respelling can introduce unnatural syllable stresses or pauses even
-when the pronunciation improves. Do not automatically apply the example
-dictionary to every render. Automatic pronunciation verification is not yet
+when the pronunciation improves. Do not automatically apply a dictionary to
+every render. Automatic pronunciation verification is not yet
 implemented; transcription alone cannot reliably detect such errors.
 
 ## CLI reference
@@ -551,7 +549,8 @@ python compare_models.py samples/narration_prose.txt samples/model_eval_dialogue
 ```
 
 The first passage is prose with uncommon vocabulary; the second tests dialogue,
-emotion, and narrative transitions. Results remain at each model's native
+emotion, and narrative transitions. Add `samples/model_eval_longer.txt` for
+a longer comparison. Results remain at each model's native
 sample rate, with only boundary cleanup, and include JSON run metadata.
 Listening tests are essential: word-error estimates and average speech rate
 do not measure expressiveness.
@@ -573,13 +572,10 @@ natural pacing (about 171 WPM) and phrasing were preferred over Vox's
 (about 152 WPM), particularly the timing of pauses. Qwen is therefore the
 primary quality-first engine for this workflow; Vox and Fish remain available.
 
-The next useful quality comparison is sustained listening to real book
-chapters, rather than optimizing individual words or repeatedly auditioning
-short sentences. Keep the model backends interchangeable: future model
-releases can be evaluated using these same passages and reference voice
-without rebuilding the audiobook pipeline. Local transcription checks can
-help identify omitted or repeated text, but should not be mistaken for
-comprehensive pronunciation or prosody checks.
+For future model releases, use these small retained benchmark inputs and the
+bundled reference instead of keeping generated audition recordings. Evaluate
+full chapters as well as short samples. Automated text checks are not a
+substitute for listening to pronunciation and delivery.
 
 For future model selection, consult external comparisons before running new
 local auditions:
