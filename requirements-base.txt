@@ -1,0 +1,4 @@
+soundfile>=0.12
+ebooklib>=0.18
+beautifulsoup4>=4.12
+numpy>=1.24

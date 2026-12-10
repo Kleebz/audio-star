@@ -1,4 +1,4 @@
-"""Generate audiobooks from .txt or .epub using Kokoro TTS on GPU.
+"""Generate audiobooks from .txt or .epub using local TTS.
 
 Usage:
   python audiobook.py book.txt                       # single book.m4b (default)
@@ -12,40 +12,63 @@ List voices:
 from __future__ import annotations
 
 import argparse
+import gc
+import hashlib
+import json
+import math
+import os
+import posixpath
+from importlib.metadata import PackageNotFoundError
+from importlib.util import find_spec
 import re
 import shutil
 import subprocess
 import sys
 import time
+import tempfile
 import warnings
-from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
-import numpy as np
-import soundfile as sf
+from engines import (DEFAULT_VOICES, KOKORO_VOICES, POCKET_VOICES,
+                     QWEN_VOICES, QWEN_STYLE, QWEN_MODEL, QWEN_BASE_MODEL, VOX_MODEL, engine_version, load_engine, engine_sample_rate,
+                     resolve_device, qwen_precision, qwen_decoder_device, vox_precision, tempo_filter,
+                     FishEngine, find_fish_runtime, audio_cpp_version)
+from narration import load_pronunciations, cache_key, narration_chunks, preview_excerpt, render_chapter, valid_wav, chapter_audit_entries
+from sync_text import export_sync
+from book_metadata import epub_cover, prepare_cover
+from pathlib import Path
 
 warnings.filterwarnings("ignore", category=UserWarning)
 warnings.filterwarnings("ignore", category=FutureWarning)
 
-SAMPLE_RATE = 24000
-
-VOICES = {
-    "a": ["af_heart", "af_bella", "af_nicole", "af_sarah", "af_sky",
-          "am_adam", "am_michael", "am_onyx", "am_echo", "am_fenrir"],
-    "b": ["bf_emma", "bf_isabella", "bm_george", "bm_lewis"],
-}
+VOICES = KOKORO_VOICES
 
 
-def list_voices() -> None:
-    print("American English (lang_code='a'):")
-    for v in VOICES["a"]:
-        print(f"  {v}")
-    print("\nBritish English (lang_code='b'):")
-    for v in VOICES["b"]:
-        print(f"  {v}")
-    print("\nMore voices (JP/ZH/ES/FR/HI/IT/PT) exist — see https://huggingface.co/hexgrad/Kokoro-82M")
+def list_voices(engine: str = "kokoro") -> None:
+    if engine == "fish":
+        print("Fish Audio S2 Pro uses a synthetic/consented reference WAV and its transcript, not fixed presets.")
+        return
+    if engine == "vox":
+        print("VoxCPM2/Fish use a reference audio file instead of fixed presets. Create a synthetic narrator with design_voice.py --engine vox.")
+        return
+    if engine == "qwen":
+        print("Qwen3-TTS 1.7B CustomVoice (Ryan and Aiden are native English speakers):")
+        for voice in QWEN_VOICES:
+            print(f"  {voice}")
+        return
+    if engine == "pocket":
+        print("Pocket TTS (English presets):")
+        for voice in POCKET_VOICES:
+            print(f"  {voice}")
+        return
+    for lang, description in (("a", "American English"), ("b", "British English")):
+        print(f"{description} (lang_code='{lang}'):")
+        for voice in VOICES[lang]:
+            print(f"  {voice}")
+    print("More voices: https://huggingface.co/hexgrad/Kokoro-82M/blob/main/VOICES.md")
 
 
-CHAPTER_RE = re.compile(r"^\s*(chapter|part|book)\s+[\dIVXLCM]+\b.*$", re.IGNORECASE | re.MULTILINE)
+CHAPTER_RE = re.compile(r"^[ \t]*(chapter|part|book|letter)[ \t]+[\dIVXLCM]+\b[^\n]*$", re.IGNORECASE | re.MULTILINE)
 
 
 def unwrap_hard_wraps(text: str) -> str:
@@ -59,42 +82,138 @@ def unwrap_hard_wraps(text: str) -> str:
     return text
 
 
+def strip_gutenberg_boilerplate(text: str) -> str:
+    # Strip Gutenberg boilerplate only when explicit markers are present.
+    text = re.split(r"(?im)^\*{3}\s*END OF (?:THE|THIS) PROJECT GUTENBERG.*$", text)[0]
+    return re.split(r"(?im)^\*{3}\s*START OF (?:THE|THIS) PROJECT GUTENBERG.*$", text)[-1]
+
+
 def read_txt(path: Path, unwrap: bool = True) -> list[tuple[str, str]]:
-    text = path.read_text(encoding="utf-8", errors="replace")
-    if unwrap:
-        text = unwrap_hard_wraps(text)
+    text = strip_gutenberg_boilerplate(path.read_text(encoding="utf-8-sig", errors="replace"))
+
+    def body_text(body):
+        return (unwrap_hard_wraps(body) if unwrap else body).strip()
+
+    # Find headings BEFORE unwrapping or single-newline headings disappear.
     matches = list(CHAPTER_RE.finditer(text))
     if not matches:
-        return [(path.stem, text.strip())]
+        body = body_text(text)
+        return [(path.stem, body)] if body else []
     chapters = []
-    if matches[0].start() > 50:
-        chapters.append(("00_intro", text[: matches[0].start()].strip()))
+    intro = body_text(text[:matches[0].start()])
+    if len(intro) > 50:
+        chapters.append(("00_intro", intro))
     for i, m in enumerate(matches):
         title = m.group(0).strip()
-        start = m.end()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
-        body = text[start:end].strip()
+        body = body_text(text[m.end():end])
         if body:
-            chapters.append((safe_name(f"{i+1:02d}_{title}"), f"{title}.\n\n{body}"))
+            spoken_title = title if title.endswith((".", "!", "?")) else title + "."
+            chapters.append((safe_name(f"{i+1:02d}_{title}"), f"{spoken_title}\n\n{body}"))
     return chapters
 
 
-def read_epub(path: Path) -> list[tuple[str, str]]:
+def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
     from ebooklib import epub, ITEM_DOCUMENT
-    from bs4 import BeautifulSoup
+    from bs4 import BeautifulSoup, NavigableString
 
-    book = epub.read_epub(str(path))
+    book = book if book is not None else epub.read_epub(str(path))
     chapters = []
-    for idx, item in enumerate(book.get_items_of_type(ITEM_DOCUMENT)):
-        soup = BeautifulSoup(item.get_content(), "html.parser")
-        for tag in soup(["script", "style"]):
-            tag.decompose()
-        title_tag = soup.find(["h1", "h2", "h3", "title"])
-        title = title_tag.get_text(strip=True) if title_tag else f"Section {idx+1}"
-        text = soup.get_text(separator="\n", strip=True)
-        if len(text) < 200:
+    def normalize_href(href):
+        return posixpath.normpath(unquote(href))
+
+    def toc_links(entries):
+        for entry in entries:
+            if isinstance(entry, (tuple, list)):
+                if entry:
+                    yield entry[0]
+                if len(entry) > 1:
+                    yield from toc_links(entry[1])
+            else:
+                yield entry
+
+    # EPUBs sometimes put several chapters in one spine document and point
+    # their publisher-supplied TOC at in-document IDs. Preserve those chapters
+    # instead of treating the entire document as one enormous track.
+    toc_anchors = {}
+    for entry in toc_links(book.toc):
+        href = urlsplit(getattr(entry, "href", "") or "")
+        if href.path and href.fragment and not href.scheme and not href.netloc:
+            toc_anchors.setdefault(normalize_href(href.path), {})[unquote(href.fragment)] = getattr(entry, "title", "")
+    skip_documents = set()
+    for reference in book.guide:
+        href = urlsplit(reference.get("href", "") or "")
+        if reference.get("type") in ("cover", "toc") and href.path and not href.fragment and not href.scheme and not href.netloc:
+            skip_documents.add(normalize_href(href.path))
+    # Spine is the publisher's reading order; manifest order is not.
+    items = []
+    seen = set()
+    for entry in book.spine:
+        item_id, linear = entry if isinstance(entry, tuple) else (entry, "yes")
+        item = book.get_item_with_id(item_id)
+        if (linear != "no" and item and item.get_type() == ITEM_DOCUMENT
+                and not isinstance(item, epub.EpubNav) and item_id not in seen):
+            items.append(item)
+            seen.add(item_id)
+    if not book.spine:
+        items = [item for item in book.get_items_of_type(ITEM_DOCUMENT)
+                 if not isinstance(item, epub.EpubNav)]
+    for idx, item in enumerate(items):
+        item_name = normalize_href(item.get_name())
+        if item_name in skip_documents or isinstance(item, epub.EpubCoverHtml):
             continue
-        chapters.append((safe_name(f"{idx+1:02d}_{title}"), text))
+        soup = BeautifulSoup(item.get_content(), "html.parser")
+        body = soup.body or soup
+        # Project Gutenberg EPUBs may put thousands of words of licensing
+        # material in the same XHTML document as the story. Remove its
+        # explicitly marked boilerplate, not arbitrary copyright paragraphs.
+        for tag in list(body.select(".pg-boilerplate, #pg-header, #pg-footer")):
+            if tag.parent is not None:
+                tag.decompose()
+        for tag in body(["script", "style", "nav"]):
+            tag.decompose()
+        for tag in list(body.select(".pagenum, [role='doc-pagebreak']")):
+            if tag.parent is not None:
+                tag.decompose()
+        for placeholder in list(body.find_all("span", id=lambda value: value and value.startswith("img_"))):
+            if placeholder.get_text(strip=True).casefold() in ("[illustration]", "[image]"):
+                placeholder.decompose()
+        title_tag = body.find(["h1", "h2", "h3"])
+        title = title_tag.get_text(" ", strip=True) if title_tag else f"Section {idx+1}"
+        anchors = toc_anchors.get(item_name, {})
+        markers = []
+        if len(anchors) > 1:
+            for tag in body.find_all(lambda element: element.get("id") in anchors or element.get("name") in anchors):
+                anchor = tag.get("id") if tag.get("id") in anchors else tag.get("name")
+                if anchor is None or any(previous[0] == anchor for previous in markers):
+                    continue
+                marker = f"\ue000AUDIOSTAR_TOC_{len(markers)}\ue001"
+                tag.insert_before(NavigableString(f"\n\n{marker}\n\n"))
+                markers.append((anchor, marker, anchors[anchor] or title))
+        # Inline elements (italics, links, emphasis) stay in their sentences.
+        for tag in body.find_all(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li",
+                                 "blockquote", "div", "section", "br", "hr"]):
+            tag.insert_before(NavigableString("\n\n"))
+            tag.insert_after(NavigableString("\n\n"))
+        text = body.get_text()
+        text = strip_gutenberg_boilerplate("\n\n".join(re.sub(r"\s+", " ", part).strip()
+                           for part in re.split(r"\n\s*\n", text) if part.strip())
+                           ).strip()
+        if len(text) < 200 and (re.search(r"\b(cover|contents|copyright)\b", title, re.I) or
+                                re.fullmatch(r"(?:cover|coverpage|toc|contents|copyright)(?:[_-].*)?", Path(item.get_name()).stem, re.I)):
+            continue
+        if markers:
+            # The markers have been inserted in document order. Keep any
+            # unanchored introduction and never discard source text.
+            parts = re.split("|".join(re.escape(marker) for _, marker, _ in markers), text)
+            section_titles = [title] + [section_title for _, _, section_title in markers]
+            for section_title, section_text in zip(section_titles, parts):
+                section_text = section_text.strip()
+                if section_text:
+                    chapters.append((safe_name(f"{len(chapters)+1:02d}_{section_title}"), section_text))
+            continue
+        if text:
+            chapters.append((safe_name(f"{len(chapters)+1:02d}_{title}"), text))
     return chapters
 
 
@@ -102,16 +221,6 @@ def safe_name(s: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     s = re.sub(r"[^\w\s-]", "", s).strip().replace(" ", "_")
     return s[:80] or "chapter"
-
-
-def synthesize_chapter(pipe, text: str, voice: str, speed: float) -> np.ndarray:
-    parts = []
-    for _gs, _ps, audio in pipe(text, voice=voice, speed=speed):
-        if hasattr(audio, "cpu"):
-            audio = audio.cpu().numpy()
-        parts.append(audio.astype(np.float32))
-        parts.append(np.zeros(int(SAMPLE_RATE * 0.15), dtype=np.float32))
-    return np.concatenate(parts) if parts else np.zeros(0, dtype=np.float32)
 
 
 def chapter_display_title(name: str) -> str:
@@ -124,65 +233,71 @@ def run_ffmpeg(args: list[str]) -> None:
 
 
 def run_ffmpeg_with_progress(args: list[str], total_seconds: float) -> None:
-    """Run ffmpeg and stream a live progress line based on -progress output."""
-    cmd = ["ffmpeg", "-y", "-loglevel", "error",
-           "-progress", "pipe:1", "-nostats", *args]
-    proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                            text=True, bufsize=1)
-    printed = False
-    try:
-        for line in proc.stdout:
-            line = line.strip()
-            if not line.startswith("out_time_ms="):
-                continue
-            try:
-                secs = int(line.split("=", 1)[1]) / 1_000_000
-            except ValueError:
-                continue
-            pct = min(100.0, 100.0 * secs / total_seconds) if total_seconds else 0.0
-            print(f"\r    {pct:5.1f}%  ({secs/60:.1f} / {total_seconds/60:.1f} min)",
-                  end="", flush=True)
-            printed = True
-    finally:
-        rc = proc.wait()
-        if printed:
-            if rc == 0:
-                print(f"\r    100.0%  ({total_seconds/60:.1f} / {total_seconds/60:.1f} min)")
-            else:
-                print()
-        if rc != 0:
-            stderr = proc.stderr.read() if proc.stderr else ""
-            raise subprocess.CalledProcessError(rc, cmd, stderr=stderr)
+    """Run ffmpeg and stream progress, without risking a stderr pipe deadlock."""
+    cmd = ["ffmpeg", "-y", "-loglevel", "error", "-progress", "pipe:1", "-nostats", *args]
+    with tempfile.TemporaryFile(mode="w+t") as errors:
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=errors, text=True, bufsize=1)
+        try:
+            for line in proc.stdout:
+                if not line.startswith("out_time_ms="):
+                    continue
+                try:
+                    secs = int(line.split("=", 1)[1]) / 1_000_000
+                except ValueError:
+                    continue
+                pct = min(100.0, max(0.0, 100.0 * secs / total_seconds)) if total_seconds else 0.0
+                print(f"\r    {pct:5.1f}%  ({secs/60:.1f} / {total_seconds/60:.1f} min)",
+                      end="", flush=True)
+            rc = proc.wait()
+        except BaseException:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            proc.stdout.close()
+        if rc:
+            errors.seek(0)
+            raise RuntimeError(f"ffmpeg encoding failed: {errors.read().strip()}")
+        print(f"\r    100.0%  ({total_seconds/60:.1f} / {total_seconds/60:.1f} min)")
 
 
-def encode_chapter(wav_path: Path, fmt: str, out_dir: Path) -> Path:
-    """Encode a single chapter WAV into the requested format under out_dir."""
-    out_path = out_dir / f"{wav_path.stem}.{fmt}"
-    if fmt == "wav":
-        shutil.move(str(wav_path), str(out_path))
-    elif fmt == "mp3":
-        run_ffmpeg(["-i", str(wav_path), "-codec:a", "libmp3lame", "-b:a", "96k", str(out_path)])
-    elif fmt == "m4b":
-        run_ffmpeg(["-i", str(wav_path), "-codec:a", "aac", "-b:a", "96k", str(out_path)])
-    return out_path
+def metadata_escape(value: str) -> str:
+    return (value.replace("\\", "\\\\").replace("=", "\\=")
+            .replace(";", "\\;").replace("#", "\\#").replace("\n", " ").replace("\r", " "))
 
 
-def build_chapter_metadata(titles: list[str], durations: list[float]) -> str:
+def build_chapter_metadata(titles: list[str], durations: list[float],
+                           title: str | None = None, author: str | None = None) -> str:
     """Build an ffmpeg FFMETADATA1 file with chapter markers in ms."""
     lines = [";FFMETADATA1"]
+    if title:
+        lines.extend([f"title={metadata_escape(title)}", f"album={metadata_escape(title)}"])
+    if author:
+        lines.extend([f"artist={metadata_escape(author)}", f"album_artist={metadata_escape(author)}"])
+    if title or author:
+        lines.append("genre=Audiobook")
+    lines.append("media_type=2")
     start_ms = 0
+    total = 0.0
     for title, dur in zip(titles, durations):
-        end_ms = start_ms + int(dur * 1000)
-        safe_title = (title.replace("\\", "\\\\").replace("=", "\\=")
-                      .replace(";", "\\;").replace("#", "\\#").replace("\n", " "))
+        total += dur
+        end_ms = round(total * 1000)
+        safe_title = metadata_escape(title)
         lines.extend(["", "[CHAPTER]", "TIMEBASE=1/1000",
                       f"START={start_ms}", f"END={end_ms}", f"title={safe_title}"])
         start_ms = end_ms
     return "\n".join(lines) + "\n"
 
 
+def cover_attachment(index: int) -> list[str]:
+    return ["-map", f"{index}:v:0", "-c:v", "copy", "-disposition:v:0", "attached_pic",
+            "-metadata:s:v:0", "title=Cover", "-metadata:s:v:0", "comment=Cover (front)"]
+
+
 def concat_chapters(wav_paths: list[Path], titles: list[str], durations: list[float],
-                    fmt: str, out_path: Path, tmp_dir: Path) -> None:
+                    fmt: str, out_path: Path, tmp_dir: Path, bitrate: int = 96,
+                    title: str | None = None, author: str | None = None,
+                    cover: Path | None = None) -> None:
     """Concatenate chapter WAVs into a single output file (with chapter markers for m4b)."""
     concat_file = tmp_dir / "concat.txt"
     with open(concat_file, "w", encoding="utf-8") as f:
@@ -194,15 +309,19 @@ def concat_chapters(wav_paths: list[Path], titles: list[str], durations: list[fl
     base_args = ["-f", "concat", "-safe", "0", "-i", str(concat_file)]
     if fmt == "m4b":
         meta_file = tmp_dir / "chapters.txt"
-        meta_file.write_text(build_chapter_metadata(titles, durations), encoding="utf-8")
+        meta_file.write_text(build_chapter_metadata(titles, durations, title, author), encoding="utf-8")
         run_ffmpeg_with_progress(
-            base_args + ["-i", str(meta_file), "-map_metadata", "1",
-                         "-codec:a", "aac", "-b:a", "96k", str(out_path)],
+            base_args + ["-i", str(meta_file), *(["-i", str(cover)] if cover else []),
+                         "-map", "0:a:0", *(cover_attachment(2) if cover else []), "-map_metadata", "1", "-map_chapters", "1",
+                         "-codec:a", "aac", "-b:a", f"{bitrate}k", "-movflags", "+faststart", str(out_path)],
             total_seconds,
         )
     elif fmt == "mp3":
         run_ffmpeg_with_progress(
-            base_args + ["-codec:a", "libmp3lame", "-b:a", "96k", str(out_path)],
+            base_args + [*(["-i", str(cover), "-map", "0:a:0", *cover_attachment(1)] if cover else []),
+                         "-codec:a", "libmp3lame", "-b:a", f"{bitrate}k", "-id3v2_version", "3",
+                         *(["-metadata", f"title={title}", "-metadata", f"album={title}"] if title else []),
+                         *(["-metadata", f"artist={author}"] if author else []), str(out_path)],
             total_seconds,
         )
     elif fmt == "wav":
@@ -213,115 +332,443 @@ def concat_chapters(wav_paths: list[Path], titles: list[str], durations: list[fl
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="Kokoro TTS audiobook generator")
+    ap = argparse.ArgumentParser(description="Local audiobook generator — Kokoro, Pocket, Qwen3-TTS, VoxCPM2 or Fish S2 Pro")
     ap.add_argument("input", nargs="?", help=".txt or .epub file")
-    ap.add_argument("--voice", default="af_heart")
+    ap.add_argument("--engine", choices=["kokoro", "pocket", "qwen", "vox", "fish"], default="kokoro")
+    ap.add_argument("--voice", help="Built-in voice (Kokoro supports blends); VoxCPM2/Fish use a reference audio file")
     ap.add_argument("--lang", default=None,
-                    help="Kokoro lang code (a=US, b=UK, j=JP, z=ZH, e=ES, f=FR, h=HI, i=IT, p=PT). Auto from voice prefix if omitted.")
+                    help="Kokoro language code; Pocket and Qwen default to English")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--out", default="out", help="output directory")
-    ap.add_argument("--format", default="m4b", choices=["m4b", "mp3", "wav"],
-                    help="output format (default: m4b — the standard audiobook format)")
-    ap.add_argument("--split", action="store_true",
-                    help="produce per-chapter files instead of one combined file")
-    ap.add_argument("--no-unwrap", action="store_true",
-                    help="(.txt only) preserve line breaks instead of unwrapping hard-wrapped text; use for poetry/scripts")
-    ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
+    ap.add_argument("--cache-dir", type=Path, help="separate working cache directory (defaults to output directory)")
+    ap.add_argument("--format", default="m4b", choices=["m4b", "mp3", "wav"])
+    ap.add_argument("--split", action="store_true", help="produce per-chapter files")
+    ap.add_argument("--bitrate", type=int, default=96, metavar="KBPS", help="compressed output bitrate (default 96)")
+    ap.add_argument("--title", help="book title for audio metadata (defaults to input filename or EPUB title)")
+    ap.add_argument("--author", help="book author for audio metadata (defaults to EPUB author, if available)")
+    cover_group = ap.add_mutually_exclusive_group()
+    cover_group.add_argument("--cover", type=Path, help="override with a local cover image")
+    cover_group.add_argument("--no-cover", action="store_true", help="do not embed the source EPUB cover")
+    ap.add_argument("--keep-cache", action=argparse.BooleanOptionalAction, default=False,
+                    help="retain completed audio for future exports without resynthesis")
+    ap.add_argument("--cached-only", action="store_true", help="export existing complete cache only; never load a TTS model")
+    ap.add_argument("--no-unwrap", action="store_true", help="preserve TXT line breaks")
+    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--list-voices", action="store_true")
+    ap.add_argument("--style", help="Qwen/Vox/Fish: natural-language direction for narration")
+    ap.add_argument("--qwen-dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto",
+                    help="Qwen precision (auto: BF16 on Ampere+, FP16/FP32 on older GPUs, FP32 on CPU)")
+    ap.add_argument("--qwen-decoder", choices=["auto", "cpu", "cuda"], default="auto",
+                    help="Run Qwen's audio decoder on CPU to save VRAM (auto offloads for FP32)")
+    ap.add_argument("--vox-dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto")
+    ap.add_argument("--vox-reference-text", type=Path,
+                    help="Vox: exact reference transcript, enables continuation cloning")
+    ap.add_argument("--audiocpp", type=Path, help="Fish: audio.cpp CLI path (auto-detects a local portable install)")
+    ap.add_argument("--fish-model", type=Path, help="Fish: local S2 Pro GGUF (auto-detects previously cached Q8 model)")
+    ap.add_argument("--fish-backend", choices=["vulkan", "cpu", "cuda"], default=None)
+    ap.add_argument("--fish-reference-text", type=Path, help="Fish: reference transcript; defaults to reference WAV's .txt sibling")
+    ap.add_argument("--fish-seed", type=int, default=None, help="Fish sampling seed (default 342)")
+    ap.add_argument("--qwen-reference", type=Path, help="use a synthetic/consented narrator reference WAV (Qwen Base)")
+    ap.add_argument("--qwen-reference-text", type=Path, help="exact reference transcript; defaults to reference WAV's .txt sibling")
+    ap.add_argument("--qwen-base-text-mode", choices=["full", "streaming"], default=None,
+                    help="Qwen Base: full-text or incremental text conditioning (not output streaming)")
+    ap.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False,
+                    help="use only cached model/voice files")
+    ap.add_argument("--preview", nargs="?", const=120, type=int, metavar="WORDS",
+                    help="render approximately N words, ending at a sentence boundary when possible (default 120)")
+    ap.add_argument("--chapter", type=int, help="select a 1-based chapter, useful with --preview")
+    ap.add_argument("--inspect", action="store_true", help="list chapters without loading a model")
+    ap.add_argument("--paragraph-pause", type=float, default=.45, metavar="SECONDS")
+    ap.add_argument("--sentence-pause", type=float, default=.15, metavar="SECONDS")
+    ap.add_argument("--chunk-chars", type=int, help="maximum characters per narration segment")
+    ap.add_argument("--continuous-context", action=argparse.BooleanOptionalAction, default=False,
+                    help="combine adjacent short paragraphs within the segment limit for context-driven prosody")
+    ap.add_argument("--pronunciations", type=Path, help="JSON object of word/phrase replacements")
+    ap.add_argument("--audit", action=argparse.BooleanOptionalAction, default=False,
+                    help="after synthesis, verify spoken words with local Whisper")
+    ap.add_argument("--audit-python", help="Python interpreter with faster-whisper installed (auto-detects .venv-audit or .venv)")
+    ap.add_argument("--audit-model", default=None, help="Whisper checkpoint for the audit (default large-v3)")
+    ap.add_argument("--sync-text", action=argparse.BooleanOptionalAction, default=False,
+                    help="export original text with chapter and segment timestamps (JSON + WebVTT)")
+    ap.add_argument("--readalong-epub", action="store_true",
+                    help="also export a synchronized EPUB 3 with embedded audio (combined M4B only)")
+    ap.add_argument("--readalong-language", default=None, help="BCP 47 language tag for the read-along EPUB (defaults to EPUB metadata or en)")
     args = ap.parse_args()
 
+    if args.readalong_epub:
+        if args.format != "m4b" or args.split:
+            ap.error("--readalong-epub requires a combined M4B output")
+        args.sync_text = True
+
     if args.list_voices:
-        list_voices()
+        list_voices(args.engine)
         return 0
+    if args.engine != "qwen" and (args.qwen_dtype != "auto" or args.qwen_decoder != "auto" or args.qwen_reference or args.qwen_reference_text or args.qwen_base_text_mode):
+        ap.error("Qwen precision, decoder and reference options require --engine qwen")
+    if args.engine != "fish" and any(value is not None for value in
+                (args.audiocpp, args.fish_model, args.fish_backend, args.fish_reference_text, args.fish_seed)):
+        ap.error("Fish options require --engine fish")
+    if args.fish_seed is not None and args.fish_seed < 0:
+        ap.error("--fish-seed must be nonnegative")
+    if args.style is not None and args.engine not in ("qwen", "vox", "fish"):
+        ap.error("--style requires --engine qwen, vox or fish")
+    if (args.vox_dtype != "auto" or args.vox_reference_text) and args.engine != "vox":
+        ap.error("Vox precision and transcript options require --engine vox")
+    if args.vox_reference_text and args.style is not None:
+        ap.error("Vox continuation mode uses the reference delivery; omit --style")
+    if args.qwen_base_text_mode and not args.qwen_reference:
+        ap.error("--qwen-base-text-mode requires --qwen-reference")
+    if args.qwen_reference_text and not args.qwen_reference:
+        ap.error("--qwen-reference-text requires --qwen-reference")
+    if args.qwen_reference and (args.voice or args.style is not None):
+        ap.error("Qwen Base reference mode uses its reference voice/style; omit --voice and --style")
     if not args.input:
         ap.error("input file required (or pass --list-voices)")
+    if not .5 <= args.speed <= 2:
+        ap.error("--speed must be between 0.5 and 2")
+    if not 32 <= args.bitrate <= 320:
+        ap.error("--bitrate must be between 32 and 320 kbps")
+    if args.cover and args.format == "wav":
+        ap.error("cover art is supported for M4B and MP3, not WAV")
+    for pause in (args.paragraph_pause, args.sentence_pause):
+        if not math.isfinite(pause) or not 0 <= pause <= 5:
+            ap.error("pauses must be between 0 and 5 seconds")
+    max_chars = 800 if args.engine in ("qwen", "vox", "fish") else 400
+    if args.chunk_chars is not None and not 32 <= args.chunk_chars <= max_chars:
+        ap.error(f"--chunk-chars must be between 32 and {max_chars}")
+    if args.preview is not None and args.preview <= 0:
+        ap.error("--preview must be a positive word count")
+    if (args.audit_python or args.audit_model) and not args.audit:
+        ap.error("--audit-python and --audit-model require --audit")
 
     path = Path(args.input)
-    if not path.exists():
-        print(f"file not found: {path}", file=sys.stderr)
-        return 1
-
-    needs_ffmpeg = args.format != "wav" or not args.split
-    if needs_ffmpeg and shutil.which("ffmpeg") is None:
-        print("error: ffmpeg not found on PATH.", file=sys.stderr)
-        print("install ffmpeg (https://ffmpeg.org or `winget install ffmpeg`),", file=sys.stderr)
-        print("or pass `--format wav --split` for raw per-chapter WAV output.", file=sys.stderr)
-        return 1
-
-    lang = args.lang or args.voice[0]
-    out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    print(f"loading Kokoro on {args.device} (lang={lang}, voice={args.voice}, speed={args.speed})...")
-    t0 = time.time()
-    import torch
-    from kokoro import KPipeline
-    if args.device == "cuda" and not torch.cuda.is_available():
-        print("warning: CUDA requested but not available — falling back to CPU", file=sys.stderr)
-        args.device = "cpu"
-    pipe = KPipeline(lang_code=lang, repo_id="hexgrad/Kokoro-82M", device=args.device)
-    print(f"  ready in {time.time()-t0:.1f}s")
-
-    print(f"parsing {path.name}...")
+    if not path.is_file():
+        ap.error(f"file not found: {path}")
+    if path.suffix.lower() not in (".txt", ".epub"):
+        ap.error("supported file types: .txt and .epub")
+    epub_book = None
     if path.suffix.lower() == ".epub":
-        chapters = read_epub(path)
+        from ebooklib import epub
+        epub_book = epub.read_epub(str(path))
+        chapters = read_epub(path, epub_book)
     else:
         chapters = read_txt(path, unwrap=not args.no_unwrap)
     if not chapters:
-        print("no chapters found", file=sys.stderr)
-        return 1
-    print(f"  {len(chapters)} chapter(s)")
+        ap.error("no chapters found")
+    if args.inspect:
+        for i, (name, body) in enumerate(chapters, 1):
+            print(f"{i:3}. {chapter_display_title(name)} ({len(body.split()):,} words)")
+        return 0
+    book_title = args.title or path.stem.replace("_", " ")
+    book_author = args.author
+    if epub_book is not None:
+        epub_titles = epub_book.get_metadata("DC", "title")
+        epub_authors = epub_book.get_metadata("DC", "creator")
+        if not args.title and epub_titles:
+            book_title = epub_titles[0][0] or book_title
+        if not args.author and epub_authors:
+            book_author = ", ".join(item[0] for item in epub_authors if item[0]) or None
+        if args.readalong_epub and args.readalong_language is None:
+            epub_language = epub_book.get_metadata("DC", "language")
+            if epub_language and epub_language[0][0]:
+                args.readalong_language = epub_language[0][0]
+    if args.readalong_language is None:
+        args.readalong_language = "en"
+    if args.engine in ("vox", "fish") and not (args.voice and Path(args.voice).is_file()):
+        ap.error(f"{args.engine} needs --voice with a local synthetic/consented reference WAV")
+    if args.chapter is not None:
+        if not 1 <= args.chapter <= len(chapters):
+            ap.error(f"--chapter must be between 1 and {len(chapters)}")
+        chapters = [chapters[args.chapter - 1]]
+    if args.preview is not None:
+        name, body = chapters[0]
+        chapters = [(name, preview_excerpt(body, args.preview))]
 
-    total_audio = 0.0
-    total_wall = 0.0
+    replacements = {}
+    if args.pronunciations:
+        try:
+            replacements = load_pronunciations(args.pronunciations)
+        except (OSError, ValueError) as exc:
+            ap.error(f"invalid pronunciations file: {exc}")
+
+    needs_ffmpeg = args.format != "wav" or not args.split or (args.engine in ("pocket", "qwen", "vox", "fish") and args.speed != 1)
+    if needs_ffmpeg and shutil.which("ffmpeg") is None:
+        ap.error("ffmpeg is required for encoding or Pocket/Qwen/Vox/Fish speed changes; install it or use --format wav --split at speed 1")
+
+    cover_data = None
+    if args.format != "wav" and not args.no_cover:
+        try:
+            image = (args.cover.read_bytes(), args.cover.name) if args.cover else (epub_cover(epub_book) if epub_book is not None else None)
+            if image:
+                with tempfile.TemporaryDirectory() as temporary:
+                    source_image = Path(temporary) / ("cover-input" + Path(image[1]).suffix)
+                    source_image.write_bytes(image[0])
+                    normalized = prepare_cover(source_image, Path(temporary) / "cover.jpg")
+                    cover_data = normalized.read_bytes()
+                print(f"Cover: {image[1]}", flush=True)
+        except (OSError, ValueError, subprocess.CalledProcessError) as exc:
+            if args.cover:
+                ap.error(f"invalid cover image: {exc}")
+            print(f"Warning: EPUB cover could not be decoded; continuing without it ({exc})", file=sys.stderr)
+
+    if args.offline:
+        os.environ["HF_HUB_OFFLINE"] = "1"
+        os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    audit_python = None
+    if args.audit:
+        root = Path(__file__).resolve().parent
+        local_python = next((p for p in (root / ".venv-audit" / "bin" / "python", root / ".venv" / "bin" / "python") if p.is_file()),
+                            root / ".venv-audit" / "bin" / "python")
+        audit_python = args.audit_python or (sys.executable if find_spec("faster_whisper") else str(local_python))
+        if not shutil.which(audit_python):
+            ap.error("audit Python not found; install requirements-audit.txt or pass --audit-python")
+        check = subprocess.run([audit_python, "-c", "import faster_whisper, scipy, soundfile"],
+                               capture_output=True)
+        if check.returncode:
+            ap.error("audit Python needs requirements-audit.txt; pass --audit-python to select its environment")
+    reference_text = None
+    reference_hash = None
+    text_mode = args.qwen_base_text_mode or "full"
+    if args.qwen_reference:
+        try:
+            reference_hash = hashlib.sha256(args.qwen_reference.read_bytes()).hexdigest()
+            transcript_path = args.qwen_reference_text or args.qwen_reference.with_suffix(".txt")
+            reference_text = transcript_path.read_text(encoding="utf-8-sig").strip()
+            if not reference_text:
+                raise ValueError("reference transcript is empty")
+        except (OSError, ValueError) as exc:
+            ap.error(f"invalid Qwen reference or transcript: {exc}")
+    fish_seed = 342 if args.fish_seed is None else args.fish_seed
+    fish_executable = fish_model = None
+    if args.engine in ("vox", "fish"):
+        reference_hash = hashlib.sha256(Path(args.voice).read_bytes()).hexdigest()
+    if args.vox_reference_text:
+        try:
+            reference_text = args.vox_reference_text.read_text(encoding="utf-8-sig").strip()
+            if not reference_text:
+                raise ValueError("reference transcript is empty")
+        except (OSError, ValueError) as exc:
+            ap.error(f"invalid Vox reference transcript: {exc}")
+    if args.engine == "fish":
+        try:
+            transcript = args.fish_reference_text or Path(args.voice).with_suffix(".txt")
+            reference_text = transcript.read_text(encoding="utf-8-sig").strip()
+            if not reference_text:
+                raise ValueError("reference transcript is empty")
+            fish_executable, fish_model = find_fish_runtime(args.audiocpp, args.fish_model)
+        except (OSError, ValueError) as exc:
+            ap.error(f"invalid Fish reference/runtime: {exc}")
+    voice = args.qwen_reference.stem if args.qwen_reference else (args.voice or DEFAULT_VOICES[args.engine])
+    lang = args.lang or (voice[0] if args.engine == "kokoro" else "English" if args.engine == "qwen" else "auto" if args.engine in ("vox", "fish") else "english")
+    style = None if args.qwen_reference else (args.style if args.style is not None else (QWEN_STYLE if args.engine == "qwen" else None))
+    try:
+        if args.engine == "fish":
+            release = audio_cpp_version(fish_executable)
+            device = args.fish_backend or (args.device if args.device != "auto" else "vulkan")
+        else:
+            release = engine_version(args.engine)
+            device = resolve_device(args.engine, args.device)
+        precision = qwen_precision(device, args.qwen_dtype) if args.engine == "qwen" else None
+        decoder = qwen_decoder_device(device, precision, args.qwen_decoder) if args.engine == "qwen" else None
+        if args.engine == "vox":
+            precision = vox_precision(device, args.vox_dtype)
+    except PackageNotFoundError:
+        ap.error(f"{args.engine} is not installed; see README.md for engine setup")
+    except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as exc:
+        ap.error(str(exc))
+
+    limit = args.chunk_chars or {"kokoro": 320, "pocket": 400, "qwen": 550, "vox": 550, "fish": 550}[args.engine]
+    sample_rate = engine_sample_rate(args.engine)
     book_name = safe_name(path.stem)
-
-    chapters_dir = out_dir / f"_chapters_{book_name}"
+    if args.preview is not None:
+        book_name += f"_preview_{args.chapter or 1}_{args.preview}_{args.engine}_{safe_name(Path(voice).stem if args.engine in ('vox', 'fish') else voice)}"
+        if args.engine in ("qwen", "vox", "fish"):
+            book_name += "_" + cache_key({"style": style, "precision": precision, "decoder": decoder, "reference": reference_hash, "transcript": reference_text, "text_mode": text_mode, "speed": args.speed, "chunk_chars": limit, "continuous_context": args.continuous_context, "fish_model": fish_model, "fish_seed": fish_seed})[:8]
+    elif args.chapter is not None:
+        book_name += f"_chapter_{args.chapter}"
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # Namespace cached audio by *all* synthesis-affecting settings and source.
+    settings = {
+        "cache_version": 3, "sample_rate": sample_rate, "source": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "engine": args.engine, "engine_version": release, "voice": voice, "lang": lang,
+        "device": device, "speed": args.speed, "unwrap": not args.no_unwrap,
+        "chunk_chars": limit, "paragraph_pause": args.paragraph_pause, "continuous_context": args.continuous_context,
+        "sentence_pause": args.sentence_pause, "pronunciations": replacements,
+        "preview": args.preview, "chapter": args.chapter,
+    }
+    if epub_book is not None:
+        settings["epub_text_extraction"] = "gutenberg-clean-v2"
+    if replacements:
+        # Source-first chunking keeps pronunciation replacements paired to
+        # their original text; don't reuse a pre-change pronunciation cache.
+        settings["pronunciation_chunking"] = "source-first-v1"
+    if args.engine != "kokoro" and args.speed != 1:
+        settings["tempo_filter"] = tempo_filter(args.speed)
+    if args.engine == "qwen":
+        settings.update(model=QWEN_BASE_MODEL if args.qwen_reference else QWEN_MODEL,
+                        style=style, precision=precision, decoder=decoder,
+                        reference=reference_hash, reference_text=reference_text, text_mode=text_mode)
+    if args.engine == "vox":
+        settings.update(model=VOX_MODEL, style=style, precision=precision, reference=reference_hash,
+                        reference_text=reference_text)
+    if args.engine == "fish":
+        model_stat = Path(fish_model).stat()
+        settings.update(model=fish_model, model_blob=str(Path(fish_model).resolve()),
+                        model_size=model_stat.st_size, model_mtime_ns=model_stat.st_mtime_ns,
+                        reference=reference_hash, reference_text=reference_text, style=style,
+                        seed=fish_seed, backend=device, codec_window_frames=32)
+    # Local reference/voice data can change without its path changing.
+    for candidate in (voice.split(",") if args.engine == "kokoro" else [voice]):
+        if Path(candidate).is_file():
+            settings.setdefault("voice_files", {})[candidate] = hashlib.sha256(Path(candidate).read_bytes()).hexdigest()
+    cache_root = args.cache_dir or out_dir
+    chapters_dir = cache_root / f"_chapters_{book_name}" / cache_key(settings)
+    if args.cached_only:
+        missing = [name for i, (name, _) in enumerate(chapters, 1)
+                   if not valid_wav(chapters_dir / f"{i:04d}_{safe_name(name)}.wav", sample_rate)]
+        if missing:
+            ap.error(f"cached-only export needs {len(missing)} more chapter(s); rerun original render with --keep-cache")
     chapters_dir.mkdir(parents=True, exist_ok=True)
+    (chapters_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    cover_path = None
+    if cover_data:
+        cover_path = chapters_dir / "cover.jpg"
+        cover_path.write_bytes(cover_data)
+    epub_book = None
 
-    wav_paths: list[Path] = []
-    durations: list[float] = []
-    titles: list[str] = []
-
-    for i, (name, text) in enumerate(chapters, 1):
-        wav_path = chapters_dir / f"{name}.wav"
-        if wav_path.exists():
-            dur = sf.info(str(wav_path)).duration
-            total_audio += dur
+    print(f"{len(chapters)} chapter(s)  |  {args.engine} {release.splitlines()[0]}  |  {voice}  |  {device}")
+    word_count = sum(len(body.split()) for _, body in chapters)
+    expected_seconds = word_count * 60 / 170
+    estimated_cache_gib = expected_seconds * sample_rate * 4 / 1024**3
+    print(f"{word_count:,} words (~{expected_seconds / 60:.1f} min at 170 WPM); "
+          f"estimated lossless chapter/segment cache: {estimated_cache_gib:.2f} GiB", flush=True)
+    wav_paths, durations, titles, audit_entries, timed_chapters = [], [], [], [], []
+    engine = None
+    started = time.monotonic()
+    try:
+        for i, (name, body) in enumerate(chapters, 1):
+            chunks = narration_chunks(body, replacements, limit,
+                                      args.paragraph_pause, args.sentence_pause,
+                                      preserve_lines=args.no_unwrap and path.suffix.lower() == ".txt",
+                                      continuous_context=args.continuous_context)
+            wav_path = chapters_dir / f"{i:04d}_{safe_name(name)}.wav"
+            print(f"[{i}/{len(chapters)}] {chapter_display_title(name)} ({len(chunks)} segments)", flush=True)
+            if not valid_wav(wav_path, sample_rate) and engine is None:
+                print(f"  Loading {args.engine} on {device}...", flush=True)
+                if args.engine == "qwen":
+                    style_label = "(reference voice)" if args.qwen_reference else (style or "(model default)")
+                    print(f"  Narration style: {style_label} | {precision}, decoder={decoder}", flush=True)
+                    engine = load_engine(args.engine, voice, lang, args.speed, device, style, precision, decoder,
+                                         str(args.qwen_reference) if args.qwen_reference else None, reference_text, text_mode)
+                elif args.engine == "vox":
+                    engine = load_engine(args.engine, voice, lang, args.speed, device, style, precision,
+                                         reference_text=reference_text)
+                elif args.engine == "fish":
+                    engine = FishEngine(fish_executable, fish_model, voice, reference_text,
+                                        args.speed, device, style, fish_seed)
+                else:
+                    engine = load_engine(args.engine, voice, lang, args.speed, device)
+            def progress(done, total, cached):
+                print(f"\r  {done}/{total} segments{' (cached)' if cached else '         '}", end="", flush=True)
+            segment_dir = chapters_dir / f"segments_{i:04d}"
+            dur = render_chapter(engine, chunks, wav_path, segment_dir,
+                                 sample_rate, progress)
+            print(f"\n  {dur/60:.1f} minutes of audio")
             wav_paths.append(wav_path)
             durations.append(dur)
             titles.append(chapter_display_title(name))
-            print(f"[{i}/{len(chapters)}] {name}  (cached, {dur/60:.1f} min)")
-            continue
+            if args.audit or args.sync_text:
+                entries = chapter_audit_entries(chunks, wav_path, segment_dir, sample_rate, titles[-1])
+                timed_chapters.append(entries)
+                if args.audit:
+                    audit_entries.extend(entries)
 
-        print(f"[{i}/{len(chapters)}] {name}  ({len(text):,} chars)")
-        t0 = time.time()
-        audio = synthesize_chapter(pipe, text, args.voice, args.speed)
-        dt = time.time() - t0
-        dur = len(audio) / SAMPLE_RATE
-        total_audio += dur
-        total_wall += dt
-        sf.write(wav_path, audio, SAMPLE_RATE)
-        wav_paths.append(wav_path)
-        durations.append(dur)
-        titles.append(chapter_display_title(name))
-        print(f"    {dur/60:.1f} min audio in {dt:.1f}s  ({dur/dt if dt else 0:.1f}x realtime)")
+        if args.audit:
+            # The verification stage has a separate runtime. Release the TTS
+            # model first so VRAM and host RAM are available to later stages.
+            engine = None
+            gc.collect()
+            torch = sys.modules.get("torch")
+            if torch is not None and torch.cuda.is_available():
+                torch.cuda.empty_cache()
+            manifest = chapters_dir / "audit-manifest.json"
+            manifest.write_text(json.dumps(audit_entries, ensure_ascii=False, indent=2), encoding="utf-8")
+            report_path = out_dir / f"{book_name}.{args.engine}.{cache_key(settings)[:8]}.audit.json"
+            command = [audit_python, str(Path(__file__).with_name("audit_audio.py").resolve()),
+                       "--manifest", str(manifest), "--out", str(report_path),
+                       "--model", args.audit_model or "large-v3", "--cache", str(chapters_dir / "audit-cache")]
+            if args.offline:
+                command.append("--offline")
+            print("\nVerifying generated speech (local transcription, not pronunciation scoring)...", flush=True)
+            subprocess.run(command, check=True)
+            audit_summary = json.loads(report_path.read_text(encoding="utf-8"))["summary"]
+            if audit_summary["review"]:
+                print(f"Warning: {audit_summary['review']} segment(s) have substantial text discrepancies. "
+                      f"The audio will be kept; review the timestamps in {report_path}.", file=sys.stderr, flush=True)
 
-    print(f"\nencoding {args.format} output...")
-    if args.split:
-        for wav_path in wav_paths:
-            out_path = encode_chapter(wav_path, args.format, out_dir)
+        print(f"\nEncoding {args.format} output...")
+        encoded_paths = []
+        if args.split:
+            split_dir = out_dir / book_name if args.preview is None and args.chapter is None else out_dir
+            split_dir.mkdir(parents=True, exist_ok=True)
+            for index, (name, wav_path) in enumerate(zip((n for n, _ in chapters), wav_paths), 1):
+                stem = book_name if args.preview is not None or args.chapter is not None else f"{index:04d}_{safe_name(name)}"
+                # The underlying cache filenames are numbered for collision safety.
+                out_path = split_dir / f"{stem}.{args.format}"
+                tmp = split_dir / f"{stem}.partial.{args.format}"
+                if args.format == "wav":
+                    shutil.copyfile(wav_path, tmp)
+                else:
+                    codec = "libmp3lame" if args.format == "mp3" else "aac"
+                    tags = ["-metadata", f"title={chapter_display_title(name)}", "-metadata", f"album={book_title}",
+                            "-metadata", f"track={index}/{len(chapters)}", "-metadata", "genre=Audiobook"]
+                    if book_author:
+                        tags += ["-metadata", f"artist={book_author}"]
+                    cover_args = ["-i", str(cover_path), "-map", "0:a:0", *cover_attachment(1)] if cover_path else []
+                    mux_args = ["-id3v2_version", "3"] if args.format == "mp3" else ["-movflags", "+faststart", "-metadata", "media_type=2"]
+                    run_ffmpeg(["-i", str(wav_path), *cover_args, "-codec:a", codec, "-b:a", f"{args.bitrate}k", *mux_args, *tags, str(tmp)])
+                tmp.replace(out_path)
+                encoded_paths.append(out_path)
+                print(f"  -> {out_path.name}")
+        else:
+            out_path = out_dir / f"{book_name}.{args.format}"
+            tmp = out_dir / f"{book_name}.partial.{args.format}"
+            concat_chapters(wav_paths, titles, durations, args.format, tmp, chapters_dir,
+                            args.bitrate, book_title, book_author, cover_path)
+            tmp.replace(out_path)
+            encoded_paths.append(out_path)
             print(f"  -> {out_path.name}")
+        if args.sync_text:
+            index_path = out_dir / f"{book_name}.{args.format}{'.split' if args.split else ''}.sync.json"
+            export_sync(index_path, encoded_paths, titles, [body for _, body in chapters],
+                        durations, timed_chapters, split=args.split, fmt=args.format,
+                        title=book_title, author=book_author,
+                        source={"filename": path.name, "sha256": settings["source"]})
+            print(f"  -> {index_path.name} + WebVTT timed text")
+            if args.readalong_epub:
+                from export_readalong import export_readalong
+                readalong = export_readalong(index_path, out_dir / f"{book_name}.readalong.epub",
+                                             args.readalong_language)
+                print(f"  -> {readalong.name} (EPUB Media Overlays)")
+    except KeyboardInterrupt:
+        print(f"\nInterrupted. Completed segments saved in {chapters_dir}", file=sys.stderr)
+        return 130
+    except Exception as exc:
+        print(f"\nError: {exc}\nCompleted segments saved in {chapters_dir}", file=sys.stderr)
+        if args.engine == "qwen" and "out of memory" in str(exc).lower():
+            print("Try --qwen-decoder cpu, --qwen-dtype float16, shorter --chunk-chars, or --device cpu.", file=sys.stderr)
+        return 1
+
+    if args.keep_cache or args.cached_only:
+        print(f"Saved reusable chapter audio: {chapters_dir}")
     else:
-        out_path = out_dir / f"{book_name}.{args.format}"
-        concat_chapters(wav_paths, titles, durations, args.format, out_path, chapters_dir)
-        print(f"  -> {out_path.name}")
-
-    shutil.rmtree(chapters_dir)
-
-    print(f"\ndone: {total_audio/60:.1f} min of audio in {total_wall/60:.1f} min wall  "
-          f"({total_audio/total_wall if total_wall else 0:.1f}x realtime)")
-    print(f"output: {out_dir.resolve()}")
+        shutil.rmtree(chapters_dir)
+        if not any(chapters_dir.parent.iterdir()):
+            chapters_dir.parent.rmdir()
+    elapsed = time.monotonic() - started
+    print(f"\nDone: {sum(durations)/60:.1f} min audio in {elapsed:.1f}s ({sum(durations)/max(elapsed, .001):.1f}x realtime)")
+    print(f"Output: {out_dir.resolve()}")
     return 0
 
 

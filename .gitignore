@@ -31,6 +31,11 @@ out_*/
 
 # personal book files — put your test books in books/ to keep them out of git
 books/
+voices/*
+!voices/README.md
+!voices/american-literary.wav
+!voices/american-literary.txt
+!voices/american-literary.style.txt
 
 # hugging face cache (if someone sets HF_HOME here)
 .cache/
@@ -46,3 +51,9 @@ models--*/
 Thumbs.db
 .DS_Store
 desktop.ini
+
+# Isolated Qwen runtime
+.venv-qwen/
+
+.venv-vox/
+.venv-audit/

@@ -182,6 +182,40 @@ class TestReadEpub:
         assert len(chapters) == 1
         assert "Real_Chapter" in chapters[0][0]
 
+    def test_preserves_short_untitled_story_sections(self, tmp_path):
+        epub_path = tmp_path / "test.epub"
+        _build_epub(epub_path, [("ch1.xhtml", "<p>Then she smiled.</p>")])
+        assert read_epub(epub_path)[0][1] == "Then she smiled."
+
+    def test_gutenberg_explicit_boilerplate_and_page_markers_not_narrated(self, tmp_path):
+        epub_path = tmp_path / "test.epub"
+        _build_epub(epub_path, [("ch1.xhtml", '<div class="pg-boilerplate" id="pg-header"><h1>Gutenberg header</h1>License.</div>'
+                    '<h1>The actual chapter</h1><p>She smiled.</p><span id="img_picture.jpg">[Illustration]</span>'
+                    '<span class="pagenum">[42]</span><p>Then she left.</p>'
+                    '<div class="pg-boilerplate" id="pg-footer">Long license text.</div>')])
+        chapters = read_epub(epub_path)
+        assert len(chapters) == 1
+        assert chapters[0][0].endswith("The_actual_chapter")
+        assert chapters[0][1] == "The actual chapter\n\nShe smiled.\n\nThen she left."
+
+    def test_epub_toc_fragment_links_split_multiple_chapters_in_one_spine_item(self, tmp_path):
+        from ebooklib import epub
+        path = tmp_path / "many-chapters.epub"
+        book = epub.EpubBook()
+        book.set_identifier("test")
+        book.set_title("Test")
+        book.set_language("en")
+        page = epub.EpubHtml(title="Book", file_name="book.xhtml")
+        page.content = '<h1 id="one">Chapter One</h1><p>First story.</p><h1 id="two">Chapter Two</h1><p>Second story.</p>'
+        book.add_item(page)
+        book.add_item(epub.EpubNcx())
+        book.add_item(epub.EpubNav())
+        book.spine = [page]
+        book.toc = [epub.Link("book.xhtml#one", "Chapter One", "one"), epub.Link("book.xhtml#two", "Chapter Two", "two")]
+        epub.write_epub(str(path), book)
+        assert read_epub(path) == [("01_Chapter_One", "Chapter One\n\nFirst story."),
+                                  ("02_Chapter_Two", "Chapter Two\n\nSecond story.")]
+
     def test_uses_heading_as_title(self, tmp_path):
         epub_path = tmp_path / "test.epub"
         _build_epub(epub_path, [
