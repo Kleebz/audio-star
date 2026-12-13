@@ -374,7 +374,8 @@ def main() -> int:
                     help="Qwen precision (auto: BF16 on Ampere+, FP16/FP32 on older GPUs, FP32 on CPU)")
     ap.add_argument("--qwen-decoder", choices=["auto", "cpu", "cuda", "staged"], default="auto",
                     help="Qwen waveform decoder: CPU, simultaneous CUDA, or staged CUDA (separate token and decode passes)")
-    ap.add_argument("--fast", action="store_true", help="use the optional staged FP32 Faster-Qwen runtime")
+    ap.add_argument("--fast", action=argparse.BooleanOptionalAction, default=False,
+                    help="use staged FP32 Faster-Qwen (launcher default). Use --no-fast for standard Qwen")
     ap.add_argument("--qwen-size", choices=["1.7b", "0.6b"], default="1.7b", help="staged Qwen Base model size")
     ap.add_argument("--reuse-cpu-cache", action="store_true",
                     help="explicitly reuse otherwise identical cached CPU-decoded WAVs in staged Qwen renders")

@@ -19,10 +19,10 @@ launcher on Linux (the selected synthetic narrator is bundled):
 ./render_book.sh book.epub
 ```
 
-It uses Qwen3-TTS 1.7B Base in FP32, separate GPU speech-token generation and
+It uses Faster-Qwen with Qwen3-TTS 1.7B Base in FP32, separate GPU generation and
 GPU waveform-decoding passes (only one model occupies VRAM at a time),
 incremental text conditioning, natural speed, chapter-aware segments, local
-speech verification, synchronized text companions, and 128 kbps AAC in a
+speech verification, synchronized text companions, and 64 kbps AAC in a
 single M4B with chapter markers.
 The bundled narrator is `voices/american-literary.wav`; override it with
 `--qwen-reference voices/another-narrator.wav`. The launcher assumes the Qwen
@@ -49,51 +49,54 @@ recoverable WAVs while retaining speech tokens and audit checkpoints. Use
 Use `--no-audit` to skip transcription or `--no-sync-text` to omit timed text.
 The low-level `audiobook.py` CLI also supports Kokoro, VoxCPM2 and Fish.
 
-**Optional faster rendering** uses the same 1.7B Base weights, FP32,
-reference voice and natural pace. The CUDA graph runtime took 28.7 seconds
-versus 63.6 seconds for synthesis of two short passages on the GTX 1080 Ti.
-The delivery can differ. See [benchmarks and listening notes](BENCHMARKS.md)
-before choosing a profile for a new book.
+**Choosing a runtime** — Faster-Qwen took 28.7 seconds versus 63.6 seconds
+for standard Qwen on two short passages using the same GTX 1080 Ti, voice
+and FP32 model. See [benchmarks and listening notes](BENCHMARKS.md).
+The default book output is `out/book_fast.m4b`. The suffix keeps existing
+standard Qwen exports and checkpoints separate.
 
 ```sh
-./render_book.sh book.epub --fast --preview 150
-./render_book.sh book.epub --fast
+# Resume a standard Qwen render started before the switch to Faster-Qwen.
+./render_book.sh book.epub --no-fast --cache-status
+./render_book.sh book.epub --no-fast
+# Override the AAC target without changing synthesis or its cache key.
+./render_book.sh book.epub --bitrate 128
 # Smaller checkpoint, lower VRAM. Use --no-offline for its first download.
-./render_book.sh book.epub --fast --qwen-size 0.6b --preview 150
+./render_book.sh book.epub --qwen-size 0.6b --preview 150
 ```
 
-Each profile uses its own cache and output suffix (`_06b`, `_fast` or both).
-Keep these flags on resume. The experimental runtime requires a separate
-environment because the Qwen Python packages differ. It uses a pinned internal
-API with a 1,024-position context including the voice prompt. A segment that
-exhausts the context fails before saving partial speech. Test long references
-on a short preview first. Standard Qwen remains the default.
+Keep the same runtime and size on resume. Earlier `--fast` commands still
+work. `--reuse-cpu-cache` and `--qwen-decoder cpu` select standard Qwen
+automatically. The graph runtime uses a pinned internal API with a
+1,024-position context including the voice prompt. A segment that exhausts
+the context fails before saving partial speech. Test long references
+on a short preview first.
 
-**Fresh quality-mode installation:** On the tested GTX 1080 Ti, install into two
-independent environments (no need to repeat these on an already working setup):
+**Fresh installation for the GTX 1080 Ti**
 
-```sh
-python3.12 -m venv .venv-qwen
-.venv-qwen/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu126
-.venv-qwen/bin/python -m pip install -r requirements-qwen.txt
-python3.12 -m venv .venv-audit
-.venv-audit/bin/python -m pip install -r requirements-audit.txt
-./render_book.sh samples/book_pipeline_smoke.txt --no-offline
-```
-
-For `--fast`, install this additional environment alongside the standard one.
+Install FFmpeg including ffprobe, then create separate speech and audit
+environments.
 
 ```sh
 python3.12 -m venv .venv-qwen-fast
 .venv-qwen-fast/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu126
 .venv-qwen-fast/bin/python -m pip install -r requirements-qwen-fast.txt
+python3.12 -m venv .venv-audit
+.venv-audit/bin/python -m pip install -r requirements-audit.txt
+./render_book.sh samples/book_pipeline_smoke.txt --no-offline
 ```
 
-Install FFmpeg including ffprobe separately. For a different GPU or CPU-only setup,
-choose the matching PyTorch build and pass `--device cpu --qwen-decoder cpu`
-if necessary. The
-launcher preserves the known quality configuration rather than changing the
-legacy CLI's default engine or forcing other users to install every model.
+Standard Qwen uses different Python packages. For `--no-fast` or legacy
+cache migration, install its environment separately.
+
+```sh
+python3.12 -m venv .venv-qwen
+.venv-qwen/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu126
+.venv-qwen/bin/python -m pip install -r requirements-qwen.txt
+```
+
+For a different GPU or CPU-only setup, choose a matching PyTorch build.
+CPU-only renders use standard Qwen with `--device cpu --qwen-decoder cpu`.
 
 ### Release validation on the GTX 1080 Ti
 
@@ -481,10 +484,10 @@ implemented; transcription alone cannot reliably detect such errors.
 | `--no-unwrap` | off | TXT: retain single line breaks (e.g. poetry) |
 | `--format` | `m4b` | `m4b`, `mp3`, or `wav` |
 | `--split` | off | Per-chapter files |
-| `--bitrate KBPS` | 96 (128 via launcher) | Compressed audio bitrate |
+| `--bitrate KBPS` | 96 (64 via launcher) | Compressed audio bitrate |
 | `--title`, `--author` | EPUB metadata / filename | Library metadata |
 | `--cover PATH`, `--no-cover` | source EPUB cover | Specify an alternate local image, or omit cover art |
-| `--fast` | off | Opt in to staged FP32 CUDA graphs in the dedicated environment |
+| `--fast` / `--no-fast` | off (on via launcher) | Use staged FP32 CUDA graphs or select standard Qwen |
 | `--qwen-size` | `1.7b` | Select `1.7b` or `0.6b` for staged Base narration |
 | `--compact-cache` | off (on via launcher) | Reclaim token-backed WAVs in new staged caches after verified success |
 | `--keep-cache` | off | Keep speech tokens, chapter/segment WAVs and verifier checkpoints for other exports |

@@ -13,11 +13,11 @@ Run from the repository root (quote paths containing whitespace):
 ./render_book.sh "/path/to/book.epub"
 ```
 
-The launcher selects the tested Qwen3-TTS 1.7B Base configuration: FP32 CUDA
+The launcher uses Faster-Qwen with Qwen3-TTS 1.7B Base, FP32 CUDA
 speech-token generation followed by a separate FP32 CUDA waveform-decode pass
 (one model in VRAM at a time), incremental text conditioning, natural speed,
-paragraph-aware chunks, local text audit, chaptered M4B (128 kbps AAC), and
-synchronized text. It uses `.venv-qwen/bin/python` and the bundled original
+paragraph-aware chunks, local text audit, chaptered M4B (64 kbps AAC), and
+synchronized text. It uses `.venv-qwen-fast/bin/python` and the bundled original
 synthetic narrator `voices/american-literary.wav` plus its `.txt` transcript.
 The audit uses `.venv-audit` or `.venv` after synthesis. Whisper tries CUDA
 first, then resumes on CPU if the GPU fails. Use `--audit-device cuda` to
@@ -33,8 +33,11 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 # Audition a complete sentence-bounded passage in a chosen chapter.
 ./render_book.sh "book.epub" --chapter 3 --preview 150
 
-# Optional Faster-Qwen for a NEW book, same voice and natural pace.
-./render_book.sh "book.epub" --fast --preview 150
+# Resume a book started with standard Qwen before the default changed.
+./render_book.sh "book.epub" --no-fast
+
+# Use the previous bitrate with the new runtime.
+./render_book.sh "book.epub" --bitrate 128
 
 # Keep lossless WAVs, or rebuild them from a compact cache for later exports.
 ./render_book.sh "book.epub" --keep-cache
@@ -69,9 +72,9 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 
 ## Outputs and recovery
 
-- Default final output: `out/Book.m4b`, `Book.m4b.sync.json`, and
-  `Book.m4b.vtt`; the audit report is `*.audit.json`. EPUB cover/title/author
-  are extracted automatically. `--readalong-epub` adds `Book.readalong.epub`.
+- Default final output: `out/Book_fast.m4b`, `Book_fast.m4b.sync.json`, and
+  `Book_fast.m4b.vtt`; the audit report is `*.audit.json`. EPUB cover/title/author
+  are extracted automatically. `--readalong-epub` adds `Book_fast.readalong.epub`.
 - The synchronized JSON is the future AI-assistant integration format.
   It contains original text and narration-segment timestamps, not word-level
   alignment. Keep it with the corresponding audio file.
@@ -84,10 +87,10 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
   are preserved. `--keep-cache` keeps WAVs or rebuilds them from tokens.
   `--cached-only` requires completed chapter WAVs. `--no-keep-cache` removes
   the matching working cache after success without review flags.
-- `--fast` uses `.venv-qwen-fast`. Optionally add `--qwen-size 0.6b` for
-  lower VRAM. Both flags affect cache identity and output suffix. Keep
-  them on resume. Standard 1.7B and 128 kbps remain the defaults pending
-  listening. See [BENCHMARKS.md](BENCHMARKS.md) for local measurements.
+- Faster-Qwen 1.7B is the default. `--no-fast` selects standard Qwen in
+  `.venv-qwen`. Keep the same runtime and size on resume. `--reuse-cpu-cache`
+  and `--qwen-decoder cpu` automatically select standard Qwen. Bitrate changes
+  reuse synthesis checkpoints. See [BENCHMARKS.md](BENCHMARKS.md).
 - For a book started under the previous CPU-decoder default, add
   `--reuse-cpu-cache` to the original command to import matching complete WAVs
   without changing the old cache. Add `--cache-status` first to check reuse

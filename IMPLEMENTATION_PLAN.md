@@ -1,10 +1,10 @@
 # Audio-Star full-book implementation plan
 
-**Next decision** — Compare the blind narration and AAC samples in
-`out/listening-test/index.html` on the benchmark machine. Start with the
-first three narrations. Leave standard Qwen 1.7B and 128 kbps in place until
-the listener chooses. Review [BENCHMARKS.md](BENCHMARKS.md) for the matched
-timings, including a second independent run through the comparison CLI.
+**Decision, December 13, 2026** — Use Faster-Qwen 1.7B at natural pace
+and 64 kbps AAC for new books. The listener accepted the delivery and
+speed tradeoff. Leave pronunciation handling unchanged. See
+[BENCHMARKS.md](BENCHMARKS.md) for timings and listening feedback.
+For earlier standard Qwen renders, use `--no-fast`.
 
 The first mixed CPU/GPU book finished. The GPU verifier restored 525 earlier
 transcripts and processed 2,847 remaining segments. The review flags did not
@@ -18,7 +18,7 @@ No library replacement or retrospective cleanup is scheduled.
   1.7B Base, and separate FP32 GPU generation and decoding passes.
 - Keep one chaptered M4B with cover and library metadata, the audit report,
   synchronized JSON and WebVTT. Preserve optional split and readalong exports.
-- The launcher selects 128 kbps AAC and `--compact-cache` for new staged jobs.
+- The launcher selects 64 kbps AAC and `--compact-cache` for new staged jobs.
   `--no-keep-cache` can remove the entire matching working cache after a
   successful render, including speech tokens saved by earlier runs.
 - The first long book has 31 extracted chapters. It started with CPU decoding.
@@ -46,9 +46,9 @@ book caches as part of implementing this plan.
 - [x] Integrate the faster path behind `--fast` and isolate its dependencies,
   output names and checkpoints. Check deterministic repeatability and
   recovery after cache compaction.
-- [ ] Choose by listening. Check a longer render for memory stability,
-  voice consistency, sustained temperatures and total time before promoting
-  a runtime to the default. Avoid sustained loads while cooling is in doubt.
+- [x] Select Faster-Qwen 1.7B after the blind comparison.
+- [ ] On the next requested full book, check memory stability, voice
+  consistency, sustained temperatures and total time.
 
 ## 2. Make progress clear on resume
 
@@ -93,8 +93,7 @@ The cause is unknown. Both segments eventually completed.
 - [x] Encode a single lossless Frankenstein passage at 48, 64 and 128 kbps
   AAC-LC, with identical sample rate and gain. Keep the labels hidden.
 - [x] Verify bitrate overrides reuse the synthesis cache.
-- [ ] Choose the lowest rate that sounds as good to the listener as 128.
-  If the listener approves a lower default, change the launcher and docs.
+- [x] Set the preferred 64 kbps target in the launcher and documentation.
   Leave the library copy alone unless a separate export is requested.
 
 ## 5. Speed up the speech audit

@@ -1,10 +1,12 @@
 # Local narration comparison · December 12, 2026
 
-**Try `./render_book.sh book.epub --fast` first.** On a GTX 1080 Ti, changing
+**Launcher default since December 13, 2026 — Faster-Qwen 1.7B, 64 kbps AAC.** On a GTX 1080 Ti, changing
 the runtime cut the time for two passages from 63.65 to 28.71 seconds at
 1.7B and FP32. Changing only the model size saved VRAM but essentially no
-synthesis time. The smaller model with CUDA graphs was the fastest. Standard
-1.7B remains the default pending listening and longer stability checks.
+synthesis time. The smaller model with CUDA graphs was the fastest. The listener
+preferred standard 1.7B for prose, found its dialogue timing similar to
+Faster-Qwen 1.7B and accepted the faster runtime. The 0.6B dialogue opening
+sounded rushed. Use `--no-fast` for standard Qwen.
 
 ## Matched readings
 
@@ -66,8 +68,9 @@ finished in 1.3 seconds. Only isolated test caches were used.
 
 The separate blind bitrate test uses the same 26.09 s lossless Frankenstein
 segment for each mono 24 kHz AAC-LC encode. Measured audio rates were
-47.5, 63.0 and 121.1 kbps for 48, 64 and 128 kbps targets. Keep 128 kbps
-until listening establishes the preferred tradeoff.
+47.5, 63.0 and 121.1 kbps for 48, 64 and 128 kbps targets. The listener preferred
+64 kbps and heard little difference between 48 and 128. The launcher now
+targets 64 kbps. Use `--bitrate 128` to restore the previous target.
 
 ## Repeat a short comparison
 

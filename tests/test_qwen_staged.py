@@ -358,6 +358,7 @@ def test_qwen_profile_cache_isolation(tmp_path, monkeypatch, capsys):
         assert audiobook.main() == 0
         return capsys.readouterr().out.split("Cache: ")[-1].splitlines()[0]
     original = status()
+    assert status("--fast", "--no-fast") == original
     assert status("--bitrate", "64") == original
     small = ("--qwen-size", "0.6b")
     assert len({original, status("--fast"), status(*small), status("--fast", *small)}) == 4
