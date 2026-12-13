@@ -10,7 +10,8 @@ The first mixed CPU/GPU book finished. The GPU verifier restored 525 earlier
 transcripts and processed 2,847 remaining segments. The review flags did not
 establish a systematic narration problem. Keep the audit for the next few
 books and track confirmed defects separately from transcription differences.
-No library replacement or retrospective cleanup is scheduled.
+The completed book was organized locally with its original audio and EPUB.
+Its earlier export was archived separately. Render caches remain intact.
 
 ## Starting point
 
@@ -238,17 +239,24 @@ redundant lossless intermediates. Recovery reproduced byte-identical audio and t
   commands and measured results. Review the Git diff before committing.
   Keep real books, generated audio, caches and logs out of Git.
 
+## 9. Library organization and preflight
+
+- [x] Publish complete Audiobookshelf folders with original EPUB, available
+  cover, OPF, audio and synced text. Keep partial exports and reports separate.
+- [x] Import the completed book with verified hashes and updated sync links.
+- [x] Check likely language, unusual chapters, expected time, size, free
+  space, VRAM and duplicate jobs before rendering. Expose `--preflight`.
+- [x] Test publication, import, cache reuse, collision protection and locks.
+- [x] The first organized book imported successfully into Audiobookshelf.
+
 ## Later candidates
 
 1. **Targeted repair.** Audition a replacement for one flagged passage.
    Rebuild its chapter, rerun affected audit checks and refresh downstream
    timestamps. Preserve the original until the replacement is accepted.
-2. **Preflight checks.** Estimate peak disk use on cache and output volumes,
-   warn about likely EPUB language mismatches, and prevent duplicate writers
-   to the same cache or destination.
-3. **Listening quality.** Flag loudness outliers and unexpected silence for
+2. **Listening quality.** Flag loudness outliers and unexpected silence for
    review. Leave expressive dynamics intact.
-4. **Notifications.** Optionally report completion or failure on the desktop.
+3. **Notifications.** Optionally report completion or failure on the desktop.
 
 Defer multi-voice narration, player and AI assistant work, media-server
 automation and further model comparisons until several full books have been

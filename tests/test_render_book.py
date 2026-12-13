@@ -33,5 +33,6 @@ def test_launcher_selects_matching_runtime(tmp_path, options, fast):
                                     env=env, text=True).splitlines()
     assert Path(lines[0]).parents[1].name == (".venv-qwen-fast" if fast else ".venv-qwen")
     assert ("--fast" if fast else "--no-fast") in lines
+    assert "--library" in lines
     assert lines[lines.index("--bitrate") + 1] == "64"
     assert lines[lines.index("A Book.epub") + 1:] == options

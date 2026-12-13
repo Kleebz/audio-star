@@ -30,6 +30,12 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 # Inspect chapter numbers and word counts; no model load.
 ./render_book.sh "book.epub" --inspect
 
+# Check language, chapters, runtime, space, VRAM and conflicts without rendering.
+./render_book.sh "book.epub" --preflight
+
+# Override missing series information.
+./render_book.sh "book.epub" --series "Series Name" --series-number 2
+
 # Audition a complete sentence-bounded passage in a chosen chapter.
 ./render_book.sh "book.epub" --chapter 3 --preview 150
 
@@ -52,7 +58,7 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 ./render_book.sh "book.epub" --readalong-epub
 
 # Export already-completed audio as separate MP3 chapters without synthesis.
-./render_book.sh "book.epub" --cached-only --format mp3 --split
+./render_book.sh "book.epub" --cached-only --format mp3 --split --out out_mp3
 
 # Inspect completed WAVs and token checkpoints without rendering.
 ./render_book.sh "book.epub" --cache-status
@@ -72,9 +78,19 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 
 ## Outputs and recovery
 
-- Default final output: `out/Book_fast.m4b`, `Book_fast.m4b.sync.json`, and
-  `Book_fast.m4b.vtt`; the audit report is `*.audit.json`. EPUB cover/title/author
-  are extracted automatically. `--readalong-epub` adds `Book_fast.readalong.epub`.
+- Scan `out/library/` in Audiobookshelf. The launcher writes
+  `Author/Title/Title.m4b` or `Author/Series/2 - Title/Title.m4b`, plus
+  `.m4b.sync.json`, `.m4b.vtt`, `metadata.opf`, the original EPUB and
+  `cover.jpg` when available. `--readalong-epub` adds a narrated EPUB.
+- `--out` sets the parent of `library/`, `reports/` and `previews/`.
+  Single chapters go to previews. Choose another output root for an alternate
+  edition, profile or format. `--no-library` restores flat exports.
+- To copy a legacy book with adjacent sync and VTT files, run
+  `.venv/bin/python organize_book.py "out/old.m4b" "source.epub"`.
+  It verifies hashes and does not re-encode audio or remove originals.
+- Automatic preflight flags suspect chapters and checks disk space and
+  conflicting jobs. Confirm the source before overriding a language mismatch
+  with `--lang`. Estimates are approximate.
 - The synchronized JSON is the future AI-assistant integration format.
   It contains original text and narration-segment timestamps, not word-level
   alignment. Keep it with the corresponding audio file.

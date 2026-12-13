@@ -12,6 +12,7 @@ List voices:
 from __future__ import annotations
 
 import argparse
+from contextlib import ExitStack
 import gc
 import hashlib
 import json
@@ -35,6 +36,8 @@ from engines import (DEFAULT_VOICES, KOKORO_VOICES, POCKET_VOICES, QWEN_SMALL_MO
                      resolve_device, qwen_precision, qwen_decoder_device, vox_precision, tempo_filter,
                      FishEngine, find_fish_runtime, audio_cpp_version)
 from narration import load_pronunciations, cache_key, narration_chunks, preview_excerpt, render_chapter, valid_wav, chapter_audit_entries
+from library_output import check_destination, read_metadata
+from preflight import lock_paths, preflight
 from render_output import staged_exports, validate_audio, validate_companions
 from qwen_staged import compact_cache, ChapterJob, QwenGpuDecoder, cache_status, legacy_cpu_cache, prepare_audio, reuse_cpu_audio
 from sync_text import export_sync
@@ -343,6 +346,11 @@ def concat_chapters(wav_paths: list[Path], titles: list[str], durations: list[fl
 
 
 def main() -> int:
+    with ExitStack() as stack:
+        return run(stack)
+
+
+def run(stack) -> int:
     ap = argparse.ArgumentParser(description="Local audiobook generator — Kokoro, Pocket, Qwen3-TTS, VoxCPM2 or Fish S2 Pro")
     ap.add_argument("input", nargs="?", help=".txt or .epub file")
     ap.add_argument("--engine", choices=["kokoro", "pocket", "qwen", "vox", "fish"], default="kokoro")
@@ -351,6 +359,11 @@ def main() -> int:
                     help="Kokoro language code; Pocket and Qwen default to English")
     ap.add_argument("--speed", type=float, default=1.0)
     ap.add_argument("--out", default="out", help="output directory")
+    ap.add_argument("--library", action=argparse.BooleanOptionalAction, default=False,
+                    help="organize finished books under OUT/library/Author/[Series/]Title")
+    ap.add_argument("--series", help="override the EPUB series name")
+    ap.add_argument("--series-number", help="series position, e.g. 2 or 2.5")
+    ap.add_argument("--preflight", action="store_true", help="estimate resources and check input without rendering")
     ap.add_argument("--cache-dir", type=Path, help="separate working cache directory (defaults to output directory)")
     ap.add_argument("--format", default="m4b", choices=["m4b", "mp3", "wav"])
     ap.add_argument("--split", action="store_true", help="produce per-chapter files")
@@ -416,6 +429,10 @@ def main() -> int:
     ap.add_argument("--readalong-language", default=None, help="BCP 47 language tag for the read-along EPUB (defaults to EPUB metadata or en)")
     args = ap.parse_args()
 
+    if args.preflight and (args.inspect or args.cache_status):
+        ap.error("use --preflight separately from --inspect and --cache-status")
+    if args.series_number and not re.fullmatch(r"\d+(?:\.\d+)?", args.series_number):
+        ap.error("--series-number requires a numeric position")
     if args.readalong_epub:
         if args.format != "m4b" or args.split:
             ap.error("--readalong-epub requires a combined M4B output")
@@ -502,6 +519,11 @@ def main() -> int:
             epub_language = epub_book.get_metadata("DC", "language")
             if epub_language and epub_language[0][0]:
                 args.readalong_language = epub_language[0][0]
+    metadata = read_metadata(epub_book, book_title, book_author, args.series, args.series_number)
+    if (args.series or args.series_number) and not args.library:
+        ap.error("series metadata requires --library")
+    if args.series_number and not metadata.series:
+        ap.error("--series-number requires --series or an EPUB series")
     if args.readalong_language is None:
         args.readalong_language = "en"
     if args.engine in ("vox", "fish") and not (args.voice and Path(args.voice).is_file()):
@@ -626,6 +648,13 @@ def main() -> int:
     if args.fast:
         book_name += "_fast"
     out_dir = Path(args.out)
+    full_book = args.preview is None and args.chapter is None
+    folder = metadata.folder if args.library and full_book else None
+    relative = folder or (Path("previews") if args.library else Path())
+    destination = out_dir / relative
+    export_name = metadata.stem if folder else book_name
+    index_name = f"{export_name}.{args.format}{'.split' if args.split else ''}.sync.json"
+    report_dir = Path("reports") if args.library else Path()
     # Namespace cached audio by *all* synthesis-affecting settings and source.
     settings = {
         "cache_version": 3, "sample_rate": sample_rate, "source": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -690,6 +719,21 @@ def main() -> int:
         if old_cache:
             print(f"{status['reusable_wavs']} validated WAV files available for reuse (no files changed)")
         return 0
+    track_names = [f"{index:04d}_{safe_name(name)}.{args.format}" for index, (name, _) in enumerate(chapters, 1)]
+    audio_names = set(track_names) if args.split else {f"{export_name}.{args.format}"}
+    render_key = chapters_dir.name if folder and args.sync_text else None
+    resources = [chapters_dir, destination if folder else destination / export_name]
+    if old_cache:
+        resources.append(old_cache)
+    try:
+        lock_paths(stack, resources, check_only=args.preflight)
+        if folder:
+            check_destination(out_dir, folder, index_name, settings["source"], audio_names, render_key)
+        preflight(args, chapters, metadata, settings, jobs, chapters_dir, old_cache, destination, path)
+    except (ValueError, OSError) as exc:
+        ap.error(str(exc))
+    if args.preflight:
+        return 0
     if old_cache:
         try:
             reused = reuse_cpu_audio(jobs, chapters_dir, old_cache, sample_rate)
@@ -716,11 +760,6 @@ def main() -> int:
     epub_book = None
 
     print(f"{len(chapters)} chapter(s)  |  {args.engine} {release.splitlines()[0]}  |  {voice}  |  {device}")
-    word_count = sum(len(body.split()) for _, body in chapters)
-    expected_seconds = word_count * 60 / 170
-    estimated_cache_gib = expected_seconds * sample_rate * 4 / 1024**3
-    print(f"{word_count:,} words (~{expected_seconds / 60:.1f} min at 170 WPM); "
-          f"estimated lossless chapter/segment cache: {estimated_cache_gib:.2f} GiB", flush=True)
     wav_paths, durations, titles, audit_entries, timed_chapters = [], [], [], [], []
     engine = None
     needs_review = False
@@ -795,17 +834,18 @@ def main() -> int:
                       f"The audio will be kept; review the timestamps in {report_path.name}.", file=sys.stderr, flush=True)
 
         print(f"\nEncoding {args.format} output...")
-        with staged_exports(out_dir) as stage:
+        with staged_exports(out_dir, folder) as scratch:
+            stage = scratch / relative
+            stage.mkdir(parents=True, exist_ok=True)
             if args.audit:
-                shutil.copyfile(report_path, stage / report_path.name)
+                (scratch / report_dir).mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(report_path, scratch / report_dir / report_path.name)
             encoded_paths = []
             if args.split:
-                split_dir = stage / book_name if args.preview is None and args.chapter is None else stage
+                split_dir = stage / book_name if full_book and not folder else stage
                 split_dir.mkdir(parents=True, exist_ok=True)
                 for index, (name, wav_path) in enumerate(zip((n for n, _ in chapters), wav_paths), 1):
-                    stem = book_name if args.preview is not None or args.chapter is not None else f"{index:04d}_{safe_name(name)}"
-                    # The underlying cache filenames are numbered for collision safety.
-                    out_path = split_dir / f"{stem}.{args.format}"
+                    out_path = split_dir / (track_names[index - 1] if full_book else f"{book_name}.{args.format}")
                     if args.format == "wav":
                         shutil.copyfile(wav_path, out_path)
                     else:
@@ -820,7 +860,7 @@ def main() -> int:
                     encoded_paths.append(out_path)
                     print(f"  -> {out_path.name}")
             else:
-                out_path = stage / f"{book_name}.{args.format}"
+                out_path = stage / f"{export_name}.{args.format}"
                 concat_chapters(wav_paths, titles, durations, args.format, out_path, chapters_dir,
                                 args.bitrate, book_title, book_author, cover_path)
                 encoded_paths.append(out_path)
@@ -832,18 +872,24 @@ def main() -> int:
                                list(zip(titles, durations)) if args.format == "m4b" and not args.split else ())
             if args.sync_text:
                 readalong = None
-                index_path = stage / f"{book_name}.{args.format}{'.split' if args.split else ''}.sync.json"
+                index_path = stage / index_name
+                source_info = {"filename": path.name, "sha256": settings["source"]}
+                if render_key:
+                    source_info["render_key"] = render_key
                 export_sync(index_path, encoded_paths, titles, [body for _, body in chapters],
                             durations, timed_chapters, split=args.split, fmt=args.format,
                             title=book_title, author=book_author,
-                            source={"filename": path.name, "sha256": settings["source"]})
+                            source=source_info)
                 print(f"  -> {index_path.name} + WebVTT timed text")
                 if args.readalong_epub:
                     from export_readalong import export_readalong
-                    readalong = export_readalong(index_path, stage / f"{book_name}.readalong.epub",
+                    readalong = export_readalong(index_path, stage / f"{export_name}.readalong.epub",
                                                  args.readalong_language)
                     print(f"  -> {readalong.name} (EPUB Media Overlays)")
                 validate_companions(index_path, encoded_paths, durations, readalong)
+            if folder:
+                metadata.write_companions(stage, path, settings["source"], cover_data)
+                check_destination(out_dir, folder, index_name, settings["source"], audio_names, render_key)
     except KeyboardInterrupt:
         print(f"\nInterrupted. Completed checkpoints saved in {chapters_dir}", file=sys.stderr)
         return 130
@@ -855,7 +901,7 @@ def main() -> int:
         return 1
 
     if args.audit:
-        print(f"Audit report: {out_dir / report_path.name}")
+        print(f"Audit report: {out_dir / report_dir / report_path.name}")
     if compact and not needs_review:
         try:
             freed = compact_cache(jobs, sample_rate)
@@ -874,7 +920,7 @@ def main() -> int:
             print(f"Export succeeded. Cache cleanup incomplete: {exc}", file=sys.stderr)
     elapsed = time.monotonic() - started
     print(f"\nDone: {sum(durations)/60:.1f} min audio in {elapsed:.1f}s ({sum(durations)/max(elapsed, .001):.1f}x realtime)")
-    print(f"Output: {out_dir.resolve()}")
+    print(f"Output: {destination.resolve()}")
     return 0
 
 

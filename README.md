@@ -30,6 +30,8 @@ and verifier models are already cached; use `--no-offline` if downloads are need
 
 ```sh
 ./render_book.sh book.epub --inspect
+./render_book.sh book.epub --preflight
+./render_book.sh book.epub --series "Series Name" --series-number 2
 ./render_book.sh book.epub --preview 120 --chapter 2
 ./render_book.sh book.epub --title "Book Title" --author "Author Name"
 ./render_book.sh book.txt --cover cover.jpg
@@ -38,10 +40,10 @@ and verifier models are already cached; use `--no-offline` if downloads are need
 # Keep all WAVs or rebuild them from the retained tokens:
 ./render_book.sh book.epub --keep-cache
 # Repackage retained chapters without loading a speech model:
-./render_book.sh book.epub --cached-only --format mp3 --split
+./render_book.sh book.epub --cached-only --format mp3 --split --out out_mp3
 ```
 
-The launcher writes books to `out/` and checkpoints to
+The launcher writes [library folders](#audiobookshelf-library) to `out/library/` and checkpoints to
 `.cache/audio-star-renders/`. Repeat the same command after an interruption.
 On a new staged render, successful verification lets the launcher remove
 recoverable WAVs while retaining speech tokens and audit checkpoints. Use
@@ -52,8 +54,8 @@ The low-level `audiobook.py` CLI also supports Kokoro, VoxCPM2 and Fish.
 **Choosing a runtime** — Faster-Qwen took 28.7 seconds versus 63.6 seconds
 for standard Qwen on two short passages using the same GTX 1080 Ti, voice
 and FP32 model. See [benchmarks and listening notes](BENCHMARKS.md).
-The default book output is `out/book_fast.m4b`. The suffix keeps existing
-standard Qwen exports and checkpoints separate.
+The library uses clean titles. Profile suffixes remain on caches, previews
+and legacy flat exports.
 
 ```sh
 # Resume a standard Qwen render started before the switch to Faster-Qwen.
@@ -493,8 +495,82 @@ implemented; transcription alone cannot reliably detect such errors.
 | `--keep-cache` | off | Keep speech tokens, chapter/segment WAVs and verifier checkpoints for other exports |
 | `--cached-only` | off | Fail rather than synthesize if the required complete chapter cache is missing |
 | `--cache-status` | off | Show reusable chapters, decoded segments and token-only checkpoints without rendering |
-| `--out` | `out` | Output directory |
+| `--preflight` | off | Check the input and estimate resources, then exit without rendering |
+| `--library` / `--no-library` | off (on via launcher) | Organize finished books under `OUT/library` or use the legacy flat layout |
+| `--series`, `--series-number` | EPUB metadata | Override series and numeric position in library mode |
+| `--out` | `out` | Parent directory for exports |
 | `--cache-dir PATH` | output dir (hidden project cache via launcher) | Working chapter/segment and audit cache directory |
+
+## Audiobookshelf library
+
+Point Audiobookshelf at **`out/library`** or transfer its contents to the
+server's book library. The launcher adds `library/` under any `--out` root.
+Follow the [Audiobookshelf book folder conventions](https://audiobookshelf.org/docs/documentation/libraries/book-library/directory-structure/).
+Only finished books belong in the scanned directory.
+
+```text
+out/
+  library/
+    Mary Shelley/
+      Frankenstein/
+        Frankenstein.m4b
+        Frankenstein.epub
+        Frankenstein.m4b.sync.json
+        Frankenstein.m4b.vtt
+        metadata.opf
+        cover.jpg
+  previews/
+  reports/
+```
+
+EPUB input includes a byte-for-byte copy of the source. Cover JPEGs are
+included when available. The OPF carries title and available author, date,
+publisher, ISBN, language, subject, description and series metadata. Series
+use `Author/Series/2 - Title`. Calibre series fields and explicitly marked
+EPUB 3 series are recognized. Use `--title`, `--author`, `--series` and
+`--series-number` for overrides. Missing authors use `Unknown Author`.
+Split audio tracks go directly in the title folder. Previews and single
+chapters stay in `previews/`, audit reports in `reports/`.
+
+New book directories appear in one rename after validation. Keep the
+output parent and library on the same filesystem. Re-exporting the same
+source with the same synthesis settings, sync index and track layout
+can update a folder while preserving unrelated files. Use a different
+`--out` for alternate narrators, formats, imports or editions. Pass
+`--no-library` for the previous flat output. Library layout does not
+change the synthesis cache.
+
+To import an earlier combined M4B, keep the matching `.m4b.sync.json` and
+`.m4b.vtt` beside it and supply the exact source EPUB or TXT.
+
+```sh
+.venv/bin/python organize_book.py "out/old_book.m4b" "/path/to/book.epub"
+```
+
+The importer verifies both hashes, the container and chapter markers,
+updates the relative links and checks all cues. It creates a new library
+copy with no audio encoding and leaves the originals and audit report in place.
+
+## Preflight
+
+The launcher checks each job before synthesis. Add `--preflight` to stop
+after the checks. Use the exact options planned for the render, including
+any migration flags. `--inspect` still lists chapter numbers and word counts.
+
+- The report estimates audio length, audio size, additional disk space on
+  each volume and remaining FP32 staged Qwen time. Estimates use 170 WPM,
+  short GTX 1080 Ti trials and the proportion of checkpointed segments.
+  Audit time is a separate uncached estimate. Model downloads and unrelated
+  disk activity are excluded.
+- Insufficient estimated space, conflicting output and concurrent local
+  jobs using the same cache or book destination stop before synthesis.
+  Low available CUDA memory produces a warning. Memory usage can change.
+- Language checks compare EPUB metadata with common words sampled from the
+  text in English, German, French, Spanish and Italian. Detection is approximate.
+  If the default Qwen English profile appears mismatched, check the source
+  and specify the intended language explicitly, e.g. `--lang German`.
+- Likely copyright pages, indexes, footnotes and unusually short chapters
+  are flagged for review. These checks do not change the narration text.
 
 ## Output and resume
 

@@ -15,17 +15,22 @@ from sync_text import webvtt
 
 
 @contextmanager
-def staged_exports(destination: Path):
+def staged_exports(destination: Path, book_folder: Path | None = None):
     """Stage on the destination filesystem. Restore prior files on a publish error."""
     with tempfile.TemporaryDirectory(prefix=".audio-star-", dir=destination) as temp:
         root = Path(temp)
         stage = root / "new"
         stage.mkdir()
         yield stage
+        book = stage / book_folder if book_folder else None
+        publish = destination / book_folder if book_folder else None
+        # For a new book, publish the complete directory in one rename.
+        # For a re-export keep server-managed files and roll back file changes.
+        new_book = book is not None and not publish.exists()
         saved = []
         try:
             for path in sorted(stage.rglob("*")):
-                if path.is_dir():
+                if path.is_dir() or (new_book and book in path.parents):
                     continue
                 target = destination / path.relative_to(stage)
                 if not target.parent.resolve().is_relative_to(destination.resolve()):
@@ -41,6 +46,11 @@ def staged_exports(destination: Path):
                         shutil.copyfile(target, previous, follow_symlinks=False)
                 saved.append((target, previous))
                 path.replace(target)
+            if new_book:
+                if not publish.parent.resolve().is_relative_to(destination.resolve()):
+                    raise ValueError("Book folder escapes output root")
+                publish.parent.mkdir(parents=True, exist_ok=True)
+                book.rename(publish)
         except BaseException:
             for target, previous in reversed(saved):
                 if previous is None:
@@ -50,7 +60,7 @@ def staged_exports(destination: Path):
             raise
 
 
-def validate_audio(path, seconds, rate, title, author, cover, chapters=()):
+def validate_audio(path, seconds, rate, title, author, cover, chapters=(), *, original_sha256=None):
     """Check container structure and decode all frames before releasing checkpoints."""
     if path.suffix == ".wav":
         with wave.open(str(path), "rb") as f:
@@ -84,6 +94,12 @@ def validate_audio(path, seconds, rate, title, author, cover, chapters=()):
                     abs(float(chapter["end_time"]) - offset - duration) > .002):
                 raise ValueError(f"Invalid chapter marker for {name}")
             offset += duration
+    if original_sha256:
+        # An existing export already has a digest for its complete audio file.
+        from library_output import digest
+        if digest(path) != original_sha256:
+            raise ValueError("Audio checksum differs from the original sync index")
+        return
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-xerror", "-threads", "1",
                     "-i", str(path), "-map", "0:a:0", "-f", "null", "-"], check=True)
 

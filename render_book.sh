@@ -44,5 +44,5 @@ exec "$python" "$root/audiobook.py" \
   --engine qwen --qwen-reference "$narrator" \
   --device cuda --qwen-dtype float32 --qwen-decoder staged \
   --qwen-base-text-mode streaming --continuous-context \
-  --format m4b --bitrate 64 --audit --sync-text --compact-cache --offline \
+  --library --format m4b --bitrate 64 --audit --sync-text --compact-cache --offline \
   --out "$root/out" --cache-dir "$root/.cache/audio-star-renders" "$@"
