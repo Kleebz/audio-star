@@ -24,6 +24,7 @@ POCKET_VOICES = ["alba", "marius", "javert", "jean", "fantine", "cosette", "epon
 QWEN_VOICES = ["Ryan", "Aiden", "Vivian", "Serena", "Uncle_Fu", "Dylan", "Eric", "Ono_Anna", "Sohee"]
 QWEN_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice"
 QWEN_BASE_MODEL = "Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+QWEN_SMALL_MODEL = "Qwen/Qwen3-TTS-12Hz-0.6B-Base"
 VOX_MODEL = "openbmb/VoxCPM2"
 VOX_SAMPLE_RATE = 48000
 FISH_SAMPLE_RATE = 44100
@@ -145,7 +146,7 @@ def qwen_precision(device: str, precision: str) -> str:
 
 def qwen_decoder_device(device: str, precision: str, decoder: str) -> str:
     if device == "cpu":
-        if decoder == "cuda":
+        if decoder in ("cuda", "staged"):
             raise ValueError("CUDA decoder requires CUDA model inference")
         return "cpu"
     if decoder != "auto":
@@ -155,23 +156,29 @@ def qwen_decoder_device(device: str, precision: str, decoder: str) -> str:
     return "cpu" if precision == "float32" else "cuda"
 
 
+def qwen_model_snapshot(model_id: str) -> str:
+    from huggingface_hub import snapshot_download
+    return snapshot_download(
+        model_id, local_files_only=os.environ.get("HF_HUB_OFFLINE") == "1",
+        allow_patterns=["*.json", "*.safetensors", "*.txt", "speech_tokenizer/*"],
+    )
+
+
 def load_qwen_model(model_id: str, device: str, precision: str = "auto", decoder: str = "auto"):
     """Load a Qwen checkpoint, optionally keeping its separate codec on CPU."""
     import torch
     from qwen_tts import Qwen3TTSModel
-    from huggingface_hub import snapshot_download
 
     precision = qwen_precision(device, precision)
     decoder = qwen_decoder_device(device, precision, decoder)
+    if decoder == "staged":
+        raise ValueError("Use the separate staged Qwen renderer for staged decoding")
     if decoder == "cpu":
         torch.set_num_threads(min(8, torch.get_num_threads()))
     dtype = getattr(torch, precision)
     # A repo ID triggers an upstream API lookup even offline. Resolve a snapshot
     # and load from its local path instead.
-    model_path = snapshot_download(
-        model_id, local_files_only=os.environ.get("HF_HUB_OFFLINE") == "1",
-        allow_patterns=["*.json", "*.safetensors", "*.txt", "speech_tokenizer/*"],
-    )
+    model_path = qwen_model_snapshot(model_id)
     # The upstream speech_tokenizer is a separate wrapper, not a child module.
     # Load on CPU, then move the talker to CUDA if using a split pipeline.
     model = Qwen3TTSModel.from_pretrained(
@@ -190,10 +197,10 @@ class QwenEngine:
     def __init__(self, voice: str, language: str, speed: float, device: str,
                  style: str = QWEN_STYLE, precision: str = "auto", decoder: str = "auto",
                  reference: str | None = None, reference_text: str | None = None,
-                 text_mode: str = "full"):
+                 text_mode: str = "full", base_model: str = QWEN_BASE_MODEL):
         self.precision = qwen_precision(device, precision)
         self.decoder = qwen_decoder_device(device, self.precision, decoder)
-        self.model = load_qwen_model(QWEN_BASE_MODEL if reference else QWEN_MODEL,
+        self.model = load_qwen_model(base_model if reference else QWEN_MODEL,
                                      device, self.precision, self.decoder)
         self.voice, self.language, self.speed, self.style = voice, language, speed, style
         self.reference_prompt = None
@@ -217,13 +224,17 @@ class QwenEngine:
             )
         if len(wavs) != 1:
             raise ValueError("Qwen returned an unexpected number of audio segments")
-        audio = to_numpy(wavs[0])
-        if sample_rate != SAMPLE_RATE:
-            from scipy.signal import resample_poly
-            from math import gcd
-            divisor = gcd(sample_rate, SAMPLE_RATE)
-            audio = resample_poly(audio, SAMPLE_RATE // divisor, sample_rate // divisor)
-        return tempo(audio, self.speed)
+        return finish_qwen_audio(wavs[0], sample_rate, self.speed)
+
+
+def finish_qwen_audio(wav, sample_rate: int, speed: float) -> np.ndarray:
+    audio = to_numpy(wav)
+    if sample_rate != SAMPLE_RATE:
+        from scipy.signal import resample_poly
+        from math import gcd
+        divisor = gcd(sample_rate, SAMPLE_RATE)
+        audio = resample_poly(audio, SAMPLE_RATE // divisor, sample_rate // divisor)
+    return tempo(audio, speed)
 
 
 def vox_precision(device: str, precision: str) -> str:
@@ -344,9 +355,9 @@ class FishEngine:
 def load_engine(engine: str, voice: str, language: str, speed: float, device: str,
                 style: str | None = None, precision: str = "auto", decoder: str = "auto",
                 reference: str | None = None, reference_text: str | None = None,
-                text_mode: str = "full"):
+                text_mode: str = "full", *, base_model: str = QWEN_BASE_MODEL):
     if engine == "qwen":
-        return QwenEngine(voice, language, speed, device, style if style is not None else QWEN_STYLE, precision, decoder, reference, reference_text, text_mode)
+        return QwenEngine(voice, language, speed, device, style if style is not None else QWEN_STYLE, precision, decoder, reference, reference_text, text_mode, base_model)
     if engine == "vox":
         return VoxEngine(voice, speed, device, style, precision, reference_text)
     cls = {"kokoro": KokoroEngine, "pocket": PocketEngine}[engine]

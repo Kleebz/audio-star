@@ -8,6 +8,7 @@ a short passage, and render a book to M4B, MP3 or WAV for your preferred audiobo
 player.
 
 For a compact CLI cheat sheet and agent instructions, see [AGENTS.md](AGENTS.md).
+For planned full-book improvements, see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
 ## Quality-first full-book workflow
 
@@ -18,7 +19,8 @@ launcher on Linux (the selected synthetic narrator is bundled):
 ./render_book.sh book.epub
 ```
 
-It uses Qwen3-TTS 1.7B Base in FP32, GPU synthesis with CPU waveform decoding,
+It uses Qwen3-TTS 1.7B Base in FP32, separate GPU speech-token generation and
+GPU waveform-decoding passes (only one model occupies VRAM at a time),
 incremental text conditioning, natural speed, chapter-aware segments, local
 speech verification, synchronized text companions, and 128 kbps AAC in a
 single M4B with chapter markers.
@@ -31,18 +33,41 @@ and verifier models are already cached; use `--no-offline` if downloads are need
 ./render_book.sh book.epub --preview 120 --chapter 2
 ./render_book.sh book.epub --title "Book Title" --author "Author Name"
 ./render_book.sh book.txt --cover cover.jpg
-# Repackage a completed book as individual MP3 chapters without resynthesis:
+# Inspect resumable checkpoints without rendering:
+./render_book.sh book.epub --cache-status
+# Keep all WAVs or rebuild them from the retained tokens:
+./render_book.sh book.epub --keep-cache
+# Repackage retained chapters without loading a speech model:
 ./render_book.sh book.epub --cached-only --format mp3 --split
 ```
 
-The launcher keeps completed chapter and segment audio plus audit checkpoints,
-so restarting the same render or exporting another format does not regenerate
-completed speech. Finished books go in `out/` and reusable render caches in
-`.cache/audio-star-renders/`, outside your media-library output.
-`--no-keep-cache` removes the working files after success;
-`--no-audit` skips the optional verification stage; `--no-sync-text` omits
-the text companions. The original low-level
-`audiobook.py` CLI remains available for Kokoro, VoxCPM2, Fish and other settings.
+The launcher writes books to `out/` and checkpoints to
+`.cache/audio-star-renders/`. Repeat the same command after an interruption.
+On a new staged render, successful verification lets the launcher remove
+recoverable WAVs while retaining speech tokens and audit checkpoints. Use
+`--keep-cache` for full retention. See [Output and resume](#output-and-resume).
+Use `--no-audit` to skip transcription or `--no-sync-text` to omit timed text.
+The low-level `audiobook.py` CLI also supports Kokoro, VoxCPM2 and Fish.
+
+**Optional faster rendering** uses the same 1.7B Base weights, FP32,
+reference voice and natural pace. The CUDA graph runtime took 28.7 seconds
+versus 63.6 seconds for synthesis of two short passages on the GTX 1080 Ti.
+The delivery can differ. See [benchmarks and listening notes](BENCHMARKS.md)
+before choosing a profile for a new book.
+
+```sh
+./render_book.sh book.epub --fast --preview 150
+./render_book.sh book.epub --fast
+# Smaller checkpoint, lower VRAM. Use --no-offline for its first download.
+./render_book.sh book.epub --fast --qwen-size 0.6b --preview 150
+```
+
+Each profile uses its own cache and output suffix (`_06b`, `_fast` or both).
+Keep these flags on resume. The experimental runtime requires a separate
+environment because the Qwen Python packages differ. It uses a pinned internal
+API with a 1,024-position context including the voice prompt. A segment that
+exhausts the context fails before saving partial speech. Test long references
+on a short preview first. Standard Qwen remains the default.
 
 **Fresh quality-mode installation:** On the tested GTX 1080 Ti, install into two
 independent environments (no need to repeat these on an already working setup):
@@ -56,13 +81,28 @@ python3.12 -m venv .venv-audit
 ./render_book.sh samples/book_pipeline_smoke.txt --no-offline
 ```
 
-FFmpeg must be installed separately. For a different GPU or CPU-only setup,
-choose the matching PyTorch build and pass `--device cpu` if necessary. The
+For `--fast`, install this additional environment alongside the standard one.
+
+```sh
+python3.12 -m venv .venv-qwen-fast
+.venv-qwen-fast/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu126
+.venv-qwen-fast/bin/python -m pip install -r requirements-qwen-fast.txt
+```
+
+Install FFmpeg including ffprobe separately. For a different GPU or CPU-only setup,
+choose the matching PyTorch build and pass `--device cpu --qwen-decoder cpu`
+if necessary. The
 launcher preserves the known quality configuration rather than changing the
 legacy CLI's default engine or forcing other users to install every model.
 
 ### Release validation on the GTX 1080 Ti
 
+- Staged FP32 GPU generation and decoding verified with the bundled two-chapter
+  smoke input, both segments passing the local speech audit. On the same saved
+  tokens, standalone FP32 GPU decoding took 1.4 seconds versus 30.3 seconds on
+  CPU for 16.8 seconds of speech, with identical sample counts and waveform
+  correlation above 0.99999998 relative to the saved PCM. This measures only
+  decoding, not the total speedup of a full audiobook.
 - Real Qwen FP32 synthesis of a 372-word, two-chapter local validation anthology
   containing the complete narrative prose of Beatrix Potter's *The Story of
   Miss Moppet* and *The Story of a Fierce Bad Rabbit* (Project Gutenberg
@@ -204,9 +244,13 @@ python audiobook.py samples/expressive.txt --engine qwen --preview --voice Ryan 
 
 The 1080 Ti has no native BF16 or tensor cores. Auto precision uses FP16 on
 memory-constrained older GPUs, BF16 on Ampere or newer GPUs, and FP32 on CPU.
-FP32 GPU generation **was verified on a GTX 1080 Ti** by keeping the separate
-speech decoder on CPU. The main model and decoder no longer need to occupy
-VRAM simultaneously. Precision is not a
+FP32 GPU generation **was verified on a GTX 1080 Ti** initially by keeping the
+separate speech decoder on CPU. The quality launcher now uses
+`--qwen-decoder staged`, which checkpoints the generated codec tokens, releases
+the talker, and loads the separate speech decoder on the GPU. This retains the
+same generation/prompt settings and reference-context trimming. Either pass
+can be interrupted and resumed without repeating completed work. The previous
+`--qwen-decoder cpu` workflow remains available. Precision is not a
 guarantee of better-sounding narration; compare actual results.
 Qwen preview names include a short fingerprint of style, precision, decoder
 location, text-conditioning mode and speed so different auditions do not
@@ -404,7 +448,8 @@ implemented; transcription alone cannot reliably detect such errors.
 | `--device` | `auto` | `auto`, `cpu`, or `cuda` (Pocket CUDA experimental) |
 | `--style` | audiobook direction | Qwen preset, Vox or Fish: natural-language acting instruction |
 | `--qwen-dtype` | `auto` | Qwen: `auto`, `float32`, `float16`, `bfloat16` |
-| `--qwen-decoder` | `auto` | Qwen: separate audio decoder on CPU or CUDA; auto offloads FP32 |
+| `--qwen-decoder` | `auto` (`staged` via launcher) | Qwen: `cpu`, simultaneous `cuda`, or separate `staged` GPU passes; auto offloads FP32 |
+| `--reuse-cpu-cache` | off | Explicitly import matching CPU-decoded WAVs into a staged render without changing the source cache |
 | `--qwen-reference` | — | Qwen Base: reference WAV for a consistent custom narrator |
 | `--qwen-reference-text` | matching TXT | Exact reference transcript |
 | `--qwen-base-text-mode` | `full` | Qwen Base: full or incremental (`streaming`) text conditioning; compare for pacing |
@@ -424,6 +469,7 @@ implemented; transcription alone cannot reliably detect such errors.
 | `--audit` | off | Verify synthesized words locally using speech recognition |
 | `--audit-python` | auto | Python runtime with audio audit requirements (checks current, `.venv-audit`, or `.venv`) |
 | `--audit-model` | `large-v3` | Faster-Whisper checkpoint used for verification |
+| `--audit-device` | `auto` | Try CUDA then CPU for Whisper, or require `cuda` or `cpu` |
 | `--sync-text` | off (on via launcher) | Export synchronized original text as JSON and WebVTT |
 | `--readalong-epub` | off | Also export an EPUB 3 with Media Overlays and embedded AAC audio (combined M4B only) |
 | `--readalong-language` | EPUB language or `en` | BCP 47 language tag for the narrated EPUB |
@@ -438,8 +484,12 @@ implemented; transcription alone cannot reliably detect such errors.
 | `--bitrate KBPS` | 96 (128 via launcher) | Compressed audio bitrate |
 | `--title`, `--author` | EPUB metadata / filename | Library metadata |
 | `--cover PATH`, `--no-cover` | source EPUB cover | Specify an alternate local image, or omit cover art |
-| `--keep-cache` | off (on via launcher) | Keep chapter WAVs and verifier checkpoints for other exports |
+| `--fast` | off | Opt in to staged FP32 CUDA graphs in the dedicated environment |
+| `--qwen-size` | `1.7b` | Select `1.7b` or `0.6b` for staged Base narration |
+| `--compact-cache` | off (on via launcher) | Reclaim token-backed WAVs in new staged caches after verified success |
+| `--keep-cache` | off | Keep speech tokens, chapter/segment WAVs and verifier checkpoints for other exports |
 | `--cached-only` | off | Fail rather than synthesize if the required complete chapter cache is missing |
+| `--cache-status` | off | Show reusable chapters, decoded segments and token-only checkpoints without rendering |
 | `--out` | `out` | Output directory |
 | `--cache-dir PATH` | output dir (hidden project cache via launcher) | Working chapter/segment and audit cache directory |
 
@@ -463,14 +513,53 @@ Render files are stored temporarily under
 `<cache-dir>/_chapters_<book-name>/<settings-hash>/`. The low-level CLI
 defaults to the output directory; `render_book.sh` uses the separate hidden
 project cache. If interrupted, run the same
-command again. Already completed segments and chapters are reused. Invalid or
-truncated WAVs are rendered again. Old-version caches are not reused because
-their synthesis settings are unknown. A successful run removes its own cache
-unless `--keep-cache` is enabled (the quality launcher enables it by default).
-Use `--cached-only` with the same synthesis settings to export another format
-without loading a TTS model. Abandoned or no-longer-needed caches can be removed
-manually once no render is running. Kept lossless chapter and segment audio
-uses significantly more disk space than the final M4B.
+command again. With staged Qwen, already-generated token checkpoints skip the
+talker; fully decoded segments and chapters skip both models. The token pass
+runs across the selected book before audio decoding begins, so chapter WAVs
+are assembled only after decoding. Invalid or truncated checkpoints are
+regenerated as necessary. Old-version caches are not reused because
+their synthesis settings are unknown.
+
+Each stage counts completed segments across the book and shows restored,
+new and remaining work. ETAs use fresh work after the first segment. A CUDA
+out-of-memory error reloads the active model and retries that segment once.
+If it fails again, free GPU memory and repeat the original command. Changing
+the runtime, model, voice or chunking creates a different cache.
+
+Audio, requested companions and audit reports are staged before publication.
+Compressed output is probed and decoded through the end. Interrupted or
+failed renders retain checkpoints. An audit marked for review keeps the WAVs
+for listening even if cleanup was requested.
+
+- The launcher enables `--compact-cache`. New staged jobs retain settings,
+  tokens and transcripts. Only chapters with complete, valid WAVs and token
+  checkpoints are eligible for WAV removal. Old unmarked caches and imported
+  audio without tokens are preserved. Peak disk use still includes all WAVs.
+- `--keep-cache` retains all audio for this run. Use it on the same command
+  after compaction to rebuild WAVs from tokens. If all tokens are valid,
+  the talker is skipped. Add `--out` for a separate export.
+- `--cached-only` requires complete chapter WAVs and always retains them.
+  Changing bitrate, cover or format does not change the synthesis key.
+- `--no-keep-cache` removes this job's whole cache including tokens after
+  verified success without review flags. This is also the low-level CLI
+  default when no retention option is selected.
+
+**Continuing a render started with the old CPU-decoder launcher:** either
+rerun the original command with `--qwen-decoder cpu`, or opt in to reusing
+the old audio with the new staged renderer:
+
+```sh
+./render_book.sh book.epub --reuse-cpu-cache --cache-status
+./render_book.sh book.epub --reuse-cpu-cache
+```
+
+The import requires an exact match for the source book, model/version, voice,
+text conditioning, precision and other synthesis settings except decoder
+placement. Completed valid WAVs are hard-linked when possible, or copied, into
+the staged cache; the original files are never edited and remain a fallback.
+Partial WAVs are not imported. Resume the staged run with the same command;
+new books need no migration flag. For older completed books, use
+`--qwen-decoder cpu --cached-only` to re-export their original cache.
 
 TXT headings beginning with Chapter, Part, Book, or Letter followed by an Arabic
 or Roman numeral are recognized. Explicit Project Gutenberg header/footer
@@ -628,18 +717,40 @@ Install the optional verifier into a separate Python environment (the regular
 python -m pip install -r requirements-audit.txt
 ```
 
-Add `--audit` to any audiobook render, and optionally
-`--audit-python /path/to/verification-venv/bin/python`. The TTS stage finishes
-and releases its model before the CPU verifier runs. The report is saved as
-`*.audit.json` next to the output and contains the expected and recognized
-text, chapter-relative start times, and a `pass`, `minor`, or `review` status
-for each segment. Review flags identify substantial differences, such as
-repeated or omitted phrases, rather than treating every ASR substitution
-as a synthesis failure. The audit does not change the audio or certify
-pronunciation, naturalness or acting quality. With `--offline`, the local
-Whisper model must already be cached. Transcription checkpoints are saved for
-each exact audio file and verifier configuration, so interruptions or format-only
-exports do not require transcribing the same audio again.
+The launcher enables `--audit`. For the low-level CLI, add `--audit` and
+optionally `--audit-python /path/to/verification-venv/bin/python`. The TTS
+model is released before Whisper runs. With `--offline`, the Whisper model
+must already be cached for new transcriptions.
+
+The default `--audit-device auto` runs standard Whisper transcription on CUDA
+with INT8 weights and FP32 computation. If CUDA initialization or inference
+fails, the verifier reports the problem and resumes on CPU. Linux users can
+install compatible NVIDIA cuBLAS and cuDNN libraries in the audit environment.
+The verifier checks its pip library directories automatically.
+
+```sh
+# Stop if CUDA verification fails instead of switching to CPU.
+./render_book.sh book.epub --audit-device cuda
+
+# Reuse completed chapters and verify missing transcripts on CPU.
+./render_book.sh book.epub --cached-only --audit-device cpu
+```
+
+The audit device is independent of the synthesis device. Rerun the original
+command to resume. Matching transcripts from either device, including older
+CPU checkpoints, are reused for identical audio and Whisper settings.
+Progress shows restored and new transcripts, segments checked and a
+transcription ETA based on fresh work after model warm-up.
+
+The `*.audit.json` report includes expected and recognized text, chapter-relative
+start times, transcript device, cache status and a `pass`, `minor` or `review`
+rating. In addition to comparing words, the verifier checks individual clips
+of 4–90 seconds for near-duplicate two-second audio patterns. If Whisper
+collapses a repeated phrase, this check can still flag it. The two offsets
+in `possible_replay` are relative to the segment start. The check can miss
+short, differently delivered or cross-segment repeats. Listen to flagged
+passages before making corrections. Verification leaves the audio untouched
+and cannot certify pronunciation or acting quality.
 
 ### Future optional multi-character narration
 

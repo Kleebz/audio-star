@@ -57,3 +57,6 @@ desktop.ini
 
 .venv-vox/
 .venv-audit/
+
+# Optional isolated CUDA graph renderer
+.venv-qwen-fast/

@@ -101,3 +101,25 @@ def test_cached_only_requires_existing_complete_chapters(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as error:
         audiobook.main()
     assert error.value.code == 2
+
+
+def test_export_rolls_back_previous_files_on_publish_error(tmp_path, monkeypatch):
+    from render_output import staged_exports
+    (tmp_path / "a.m4b").write_bytes(b"old")
+    (tmp_path / "z.vtt").write_bytes(b"original")
+    replace = Path.replace
+
+    def interrupted(path, target):
+        if path.name == "z.vtt":
+            raise OSError("publish failed")
+        return replace(path, target)
+
+    monkeypatch.setattr(Path, "replace", interrupted)
+    with pytest.raises(OSError, match="publish failed"):
+        with staged_exports(tmp_path) as stage:
+            (stage / "a.m4b").write_bytes(b"new")
+            (stage / "b.json").write_bytes(b"new")
+            (stage / "z.vtt").write_bytes(b"new")
+    assert (tmp_path / "a.m4b").read_bytes() == b"old"
+    assert (tmp_path / "z.vtt").read_bytes() == b"original"
+    assert not (tmp_path / "b.json").exists()

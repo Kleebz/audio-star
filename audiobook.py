@@ -18,9 +18,10 @@ import json
 import math
 import os
 import posixpath
-from importlib.metadata import PackageNotFoundError
+from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -29,11 +30,13 @@ import tempfile
 import warnings
 from urllib.parse import unquote, urlsplit
 
-from engines import (DEFAULT_VOICES, KOKORO_VOICES, POCKET_VOICES,
+from engines import (DEFAULT_VOICES, KOKORO_VOICES, POCKET_VOICES, QWEN_SMALL_MODEL,
                      QWEN_VOICES, QWEN_STYLE, QWEN_MODEL, QWEN_BASE_MODEL, VOX_MODEL, engine_version, load_engine, engine_sample_rate,
                      resolve_device, qwen_precision, qwen_decoder_device, vox_precision, tempo_filter,
                      FishEngine, find_fish_runtime, audio_cpp_version)
 from narration import load_pronunciations, cache_key, narration_chunks, preview_excerpt, render_chapter, valid_wav, chapter_audit_entries
+from render_output import staged_exports, validate_audio, validate_companions
+from qwen_staged import compact_cache, ChapterJob, QwenGpuDecoder, cache_status, legacy_cpu_cache, prepare_audio, reuse_cpu_audio
 from sync_text import export_sync
 from book_metadata import epub_cover, prepare_cover
 from pathlib import Path
@@ -357,17 +360,24 @@ def main() -> int:
     cover_group = ap.add_mutually_exclusive_group()
     cover_group.add_argument("--cover", type=Path, help="override with a local cover image")
     cover_group.add_argument("--no-cover", action="store_true", help="do not embed the source EPUB cover")
-    ap.add_argument("--keep-cache", action=argparse.BooleanOptionalAction, default=False,
+    ap.add_argument("--compact-cache", action="store_true",
+                    help="compact new staged Qwen caches after verification, keeping recoverable tokens")
+    ap.add_argument("--keep-cache", action=argparse.BooleanOptionalAction, default=None,
                     help="retain completed audio for future exports without resynthesis")
     ap.add_argument("--cached-only", action="store_true", help="export existing complete cache only; never load a TTS model")
+    ap.add_argument("--cache-status", action="store_true", help="show reusable audio/token checkpoints without rendering")
     ap.add_argument("--no-unwrap", action="store_true", help="preserve TXT line breaks")
     ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
     ap.add_argument("--list-voices", action="store_true")
     ap.add_argument("--style", help="Qwen/Vox/Fish: natural-language direction for narration")
     ap.add_argument("--qwen-dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto",
                     help="Qwen precision (auto: BF16 on Ampere+, FP16/FP32 on older GPUs, FP32 on CPU)")
-    ap.add_argument("--qwen-decoder", choices=["auto", "cpu", "cuda"], default="auto",
-                    help="Run Qwen's audio decoder on CPU to save VRAM (auto offloads for FP32)")
+    ap.add_argument("--qwen-decoder", choices=["auto", "cpu", "cuda", "staged"], default="auto",
+                    help="Qwen waveform decoder: CPU, simultaneous CUDA, or staged CUDA (separate token and decode passes)")
+    ap.add_argument("--fast", action="store_true", help="use the optional staged FP32 Faster-Qwen runtime")
+    ap.add_argument("--qwen-size", choices=["1.7b", "0.6b"], default="1.7b", help="staged Qwen Base model size")
+    ap.add_argument("--reuse-cpu-cache", action="store_true",
+                    help="explicitly reuse otherwise identical cached CPU-decoded WAVs in staged Qwen renders")
     ap.add_argument("--vox-dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto")
     ap.add_argument("--vox-reference-text", type=Path,
                     help="Vox: exact reference transcript, enables continuation cloning")
@@ -396,6 +406,8 @@ def main() -> int:
                     help="after synthesis, verify spoken words with local Whisper")
     ap.add_argument("--audit-python", help="Python interpreter with faster-whisper installed (auto-detects .venv-audit or .venv)")
     ap.add_argument("--audit-model", default=None, help="Whisper checkpoint for the audit (default large-v3)")
+    ap.add_argument("--audit-device", choices=("auto", "cuda", "cpu"),
+                    help="Whisper device, independent of synthesis (default auto, CUDA then CPU)")
     ap.add_argument("--sync-text", action=argparse.BooleanOptionalAction, default=False,
                     help="export original text with chapter and segment timestamps (JSON + WebVTT)")
     ap.add_argument("--readalong-epub", action="store_true",
@@ -413,6 +425,15 @@ def main() -> int:
         return 0
     if args.engine != "qwen" and (args.qwen_dtype != "auto" or args.qwen_decoder != "auto" or args.qwen_reference or args.qwen_reference_text or args.qwen_base_text_mode):
         ap.error("Qwen precision, decoder and reference options require --engine qwen")
+    if args.fast or args.qwen_size == "0.6b":
+        if args.engine != "qwen" or args.qwen_decoder != "staged" or not args.qwen_reference:
+            ap.error("--fast and --qwen-size 0.6b require staged Qwen with a reference voice")
+        if args.reuse_cpu_cache:
+            ap.error("Original CPU checkpoints require standard Qwen 1.7B")
+    if args.fast and (args.qwen_dtype != "float32" or args.qwen_base_text_mode != "streaming"):
+        ap.error("--fast requires --qwen-dtype float32 --qwen-base-text-mode streaming")
+    if args.reuse_cpu_cache and (args.engine != "qwen" or args.qwen_decoder != "staged"):
+        ap.error("--reuse-cpu-cache requires --engine qwen --qwen-decoder staged")
     if args.engine != "fish" and any(value is not None for value in
                 (args.audiocpp, args.fish_model, args.fish_backend, args.fish_reference_text, args.fish_seed)):
         ap.error("Fish options require --engine fish")
@@ -446,8 +467,8 @@ def main() -> int:
         ap.error(f"--chunk-chars must be between 32 and {max_chars}")
     if args.preview is not None and args.preview <= 0:
         ap.error("--preview must be a positive word count")
-    if (args.audit_python or args.audit_model) and not args.audit:
-        ap.error("--audit-python and --audit-model require --audit")
+    if (args.audit_python or args.audit_model or args.audit_device) and not args.audit:
+        ap.error("--audit-python, --audit-model and --audit-device require --audit")
 
     path = Path(args.input)
     if not path.is_file():
@@ -503,6 +524,8 @@ def main() -> int:
     if needs_ffmpeg and shutil.which("ffmpeg") is None:
         ap.error("ffmpeg is required for encoding or Pocket/Qwen/Vox/Fish speed changes; install it or use --format wav --split at speed 1")
 
+    if args.format != "wav" and shutil.which("ffprobe") is None:
+        ap.error("ffprobe is required for export verification. Install FFmpeg with ffprobe.")
     cover_data = None
     if args.format != "wav" and not args.no_cover:
         try:
@@ -574,7 +597,10 @@ def main() -> int:
             release = audio_cpp_version(fish_executable)
             device = args.fish_backend or (args.device if args.device != "auto" else "vulkan")
         else:
-            release = engine_version(args.engine)
+            if args.fast:
+                release = f"faster-qwen3-tts {version('faster-qwen3-tts')} / qwen-tts-hf {version('qwen-tts-hf')}"
+            else:
+                release = engine_version(args.engine)
             device = resolve_device(args.engine, args.device)
         precision = qwen_precision(device, args.qwen_dtype) if args.engine == "qwen" else None
         decoder = qwen_decoder_device(device, precision, args.qwen_decoder) if args.engine == "qwen" else None
@@ -594,8 +620,11 @@ def main() -> int:
             book_name += "_" + cache_key({"style": style, "precision": precision, "decoder": decoder, "reference": reference_hash, "transcript": reference_text, "text_mode": text_mode, "speed": args.speed, "chunk_chars": limit, "continuous_context": args.continuous_context, "fish_model": fish_model, "fish_seed": fish_seed})[:8]
     elif args.chapter is not None:
         book_name += f"_chapter_{args.chapter}"
+    if args.qwen_size == "0.6b":
+        book_name += "_06b"
+    if args.fast:
+        book_name += "_fast"
     out_dir = Path(args.out)
-    out_dir.mkdir(parents=True, exist_ok=True)
     # Namespace cached audio by *all* synthesis-affecting settings and source.
     settings = {
         "cache_version": 3, "sample_rate": sample_rate, "source": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -614,7 +643,8 @@ def main() -> int:
     if args.engine != "kokoro" and args.speed != 1:
         settings["tempo_filter"] = tempo_filter(args.speed)
     if args.engine == "qwen":
-        settings.update(model=QWEN_BASE_MODEL if args.qwen_reference else QWEN_MODEL,
+        base_model = QWEN_SMALL_MODEL if args.qwen_size == "0.6b" else QWEN_BASE_MODEL
+        settings.update(model=base_model if args.qwen_reference else QWEN_MODEL,
                         style=style, precision=precision, decoder=decoder,
                         reference=reference_hash, reference_text=reference_text, text_mode=text_mode)
     if args.engine == "vox":
@@ -632,12 +662,51 @@ def main() -> int:
             settings.setdefault("voice_files", {})[candidate] = hashlib.sha256(Path(candidate).read_bytes()).hexdigest()
     cache_root = args.cache_dir or out_dir
     chapters_dir = cache_root / f"_chapters_{book_name}" / cache_key(settings)
+    if chapters_dir.is_symlink() or chapters_dir.parent.is_symlink():
+        ap.error("choose a cache root without symlinks inside the book cache")
+    if out_dir.resolve().is_relative_to(chapters_dir.resolve()):
+        ap.error("the output directory must be outside the matching render cache")
+    jobs = [ChapterJob(chapters_dir / f"{i:04d}_{safe_name(name)}.wav",
+                       chapters_dir / f"segments_{i:04d}",
+                       narration_chunks(body, replacements, limit, args.paragraph_pause, args.sentence_pause,
+                                        preserve_lines=args.no_unwrap and path.suffix.lower() == ".txt",
+                                        continuous_context=args.continuous_context))
+            for i, (name, body) in enumerate(chapters, 1)]
+    old_cache = None
+    if args.reuse_cpu_cache:
+        try:
+            old_cache = legacy_cpu_cache(chapters_dir, settings)
+        except ValueError as exc:
+            ap.error(str(exc))
+    if args.cache_status:
+        status = cache_status(jobs, chapters_dir, sample_rate, old_cache)
+        print(f"Cache: {chapters_dir}")
+        if old_cache:
+            print(f"Matching CPU cache: {old_cache}")
+        print(f"{status['completed_chapters']}/{status['chapters']} complete chapters; "
+              f"{status['audio_segments']} segments already audio, "
+              f"{status['token_only_segments']} token-only, {status['missing_segments']} need synthesis")
+        if old_cache:
+            print(f"{status['reusable_wavs']} validated WAV files available for reuse (no files changed)")
+        return 0
+    if old_cache:
+        try:
+            reused = reuse_cpu_audio(jobs, chapters_dir, old_cache, sample_rate)
+        except OSError as exc:
+            ap.error(f"CPU cache import failed: {exc}")
+        print(f"Reused {reused} validated CPU-decoded WAVs; original cache unchanged", flush=True)
+    compact_marker = chapters_dir / ".compact"
+    compact = args.compact_cache and args.keep_cache is None and decoder == "staged" and not args.cached_only
     if args.cached_only:
-        missing = [name for i, (name, _) in enumerate(chapters, 1)
-                   if not valid_wav(chapters_dir / f"{i:04d}_{safe_name(name)}.wav", sample_rate)]
+        missing = [job for job in jobs if not valid_wav(job.target, sample_rate)]
         if missing:
-            ap.error(f"cached-only export needs {len(missing)} more chapter(s); rerun original render with --keep-cache")
+            ap.error(f"cached-only export needs {len(missing)} more chapter(s); rerun original render with --keep-cache to decode any retained tokens")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    is_new = not chapters_dir.exists()
     chapters_dir.mkdir(parents=True, exist_ok=True)
+    if compact and is_new and old_cache is None:
+        compact_marker.touch()
+    compact = compact and compact_marker.exists()
     (chapters_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     cover_path = None
     if cover_data:
@@ -653,16 +722,24 @@ def main() -> int:
           f"estimated lossless chapter/segment cache: {estimated_cache_gib:.2f} GiB", flush=True)
     wav_paths, durations, titles, audit_entries, timed_chapters = [], [], [], [], []
     engine = None
+    needs_review = False
     started = time.monotonic()
     try:
-        for i, (name, body) in enumerate(chapters, 1):
-            chunks = narration_chunks(body, replacements, limit,
-                                      args.paragraph_pause, args.sentence_pause,
-                                      preserve_lines=args.no_unwrap and path.suffix.lower() == ".txt",
-                                      continuous_context=args.continuous_context)
-            wav_path = chapters_dir / f"{i:04d}_{safe_name(name)}.wav"
+        if decoder == "staged" and not args.cached_only:
+            def make_talker():
+                talker = load_engine("qwen", voice, lang, args.speed, device, style, precision, "cpu",
+                                     str(args.qwen_reference) if args.qwen_reference else None,
+                                     reference_text, text_mode, base_model=base_model)
+                if args.fast:
+                    from qwen_fast import GraphTalker
+                    return GraphTalker(talker)
+                return talker
+            prepare_audio(jobs, sample_rate, make_talker,
+                          lambda: QwenGpuDecoder(settings["model"], precision, args.speed))
+        for i, ((name, body), job) in enumerate(zip(chapters, jobs), 1):
+            chunks, wav_path, segment_dir = job.chunks, job.target, job.segments
             print(f"[{i}/{len(chapters)}] {chapter_display_title(name)} ({len(chunks)} segments)", flush=True)
-            if not valid_wav(wav_path, sample_rate) and engine is None:
+            if decoder != "staged" and not valid_wav(wav_path, sample_rate) and engine is None:
                 print(f"  Loading {args.engine} on {device}...", flush=True)
                 if args.engine == "qwen":
                     style_label = "(reference voice)" if args.qwen_reference else (style or "(model default)")
@@ -679,7 +756,6 @@ def main() -> int:
                     engine = load_engine(args.engine, voice, lang, args.speed, device)
             def progress(done, total, cached):
                 print(f"\r  {done}/{total} segments{' (cached)' if cached else '         '}", end="", flush=True)
-            segment_dir = chapters_dir / f"segments_{i:04d}"
             dur = render_chapter(engine, chunks, wav_path, segment_dir,
                                  sample_rate, progress)
             print(f"\n  {dur/60:.1f} minutes of audio")
@@ -702,78 +778,99 @@ def main() -> int:
                 torch.cuda.empty_cache()
             manifest = chapters_dir / "audit-manifest.json"
             manifest.write_text(json.dumps(audit_entries, ensure_ascii=False, indent=2), encoding="utf-8")
-            report_path = out_dir / f"{book_name}.{args.engine}.{cache_key(settings)[:8]}.audit.json"
+            report_path = chapters_dir / f"{book_name}.{args.engine}.{cache_key(settings)[:8]}.audit.json"
             command = [audit_python, str(Path(__file__).with_name("audit_audio.py").resolve()),
                        "--manifest", str(manifest), "--out", str(report_path),
-                       "--model", args.audit_model or "large-v3", "--cache", str(chapters_dir / "audit-cache")]
+                       "--model", args.audit_model or "large-v3", "--cache", str(chapters_dir / "audit-cache"),
+                       "--device", args.audit_device or "auto"]
             if args.offline:
                 command.append("--offline")
             print("\nVerifying generated speech (local transcription, not pronunciation scoring)...", flush=True)
             subprocess.run(command, check=True)
             audit_summary = json.loads(report_path.read_text(encoding="utf-8"))["summary"]
             if audit_summary["review"]:
-                print(f"Warning: {audit_summary['review']} segment(s) have substantial text discrepancies. "
-                      f"The audio will be kept; review the timestamps in {report_path}.", file=sys.stderr, flush=True)
+                needs_review = True
+                print(f"Warning: {audit_summary['review']} segment(s) have possible text discrepancies or repeated audio. "
+                      f"The audio will be kept; review the timestamps in {report_path.name}.", file=sys.stderr, flush=True)
 
         print(f"\nEncoding {args.format} output...")
-        encoded_paths = []
-        if args.split:
-            split_dir = out_dir / book_name if args.preview is None and args.chapter is None else out_dir
-            split_dir.mkdir(parents=True, exist_ok=True)
-            for index, (name, wav_path) in enumerate(zip((n for n, _ in chapters), wav_paths), 1):
-                stem = book_name if args.preview is not None or args.chapter is not None else f"{index:04d}_{safe_name(name)}"
-                # The underlying cache filenames are numbered for collision safety.
-                out_path = split_dir / f"{stem}.{args.format}"
-                tmp = split_dir / f"{stem}.partial.{args.format}"
-                if args.format == "wav":
-                    shutil.copyfile(wav_path, tmp)
-                else:
-                    codec = "libmp3lame" if args.format == "mp3" else "aac"
-                    tags = ["-metadata", f"title={chapter_display_title(name)}", "-metadata", f"album={book_title}",
-                            "-metadata", f"track={index}/{len(chapters)}", "-metadata", "genre=Audiobook"]
-                    if book_author:
-                        tags += ["-metadata", f"artist={book_author}"]
-                    cover_args = ["-i", str(cover_path), "-map", "0:a:0", *cover_attachment(1)] if cover_path else []
-                    mux_args = ["-id3v2_version", "3"] if args.format == "mp3" else ["-movflags", "+faststart", "-metadata", "media_type=2"]
-                    run_ffmpeg(["-i", str(wav_path), *cover_args, "-codec:a", codec, "-b:a", f"{args.bitrate}k", *mux_args, *tags, str(tmp)])
-                tmp.replace(out_path)
+        with staged_exports(out_dir) as stage:
+            if args.audit:
+                shutil.copyfile(report_path, stage / report_path.name)
+            encoded_paths = []
+            if args.split:
+                split_dir = stage / book_name if args.preview is None and args.chapter is None else stage
+                split_dir.mkdir(parents=True, exist_ok=True)
+                for index, (name, wav_path) in enumerate(zip((n for n, _ in chapters), wav_paths), 1):
+                    stem = book_name if args.preview is not None or args.chapter is not None else f"{index:04d}_{safe_name(name)}"
+                    # The underlying cache filenames are numbered for collision safety.
+                    out_path = split_dir / f"{stem}.{args.format}"
+                    if args.format == "wav":
+                        shutil.copyfile(wav_path, out_path)
+                    else:
+                        codec = "libmp3lame" if args.format == "mp3" else "aac"
+                        tags = ["-metadata", f"title={chapter_display_title(name)}", "-metadata", f"album={book_title}",
+                                "-metadata", f"track={index}/{len(chapters)}", "-metadata", "genre=Audiobook"]
+                        if book_author:
+                            tags += ["-metadata", f"artist={book_author}"]
+                        cover_args = ["-i", str(cover_path), "-map", "0:a:0", *cover_attachment(1)] if cover_path else []
+                        mux_args = ["-id3v2_version", "3"] if args.format == "mp3" else ["-movflags", "+faststart", "-metadata", "media_type=2"]
+                        run_ffmpeg(["-i", str(wav_path), *cover_args, "-codec:a", codec, "-b:a", f"{args.bitrate}k", *mux_args, *tags, str(out_path)])
+                    encoded_paths.append(out_path)
+                    print(f"  -> {out_path.name}")
+            else:
+                out_path = stage / f"{book_name}.{args.format}"
+                concat_chapters(wav_paths, titles, durations, args.format, out_path, chapters_dir,
+                                args.bitrate, book_title, book_author, cover_path)
                 encoded_paths.append(out_path)
                 print(f"  -> {out_path.name}")
-        else:
-            out_path = out_dir / f"{book_name}.{args.format}"
-            tmp = out_dir / f"{book_name}.partial.{args.format}"
-            concat_chapters(wav_paths, titles, durations, args.format, tmp, chapters_dir,
-                            args.bitrate, book_title, book_author, cover_path)
-            tmp.replace(out_path)
-            encoded_paths.append(out_path)
-            print(f"  -> {out_path.name}")
-        if args.sync_text:
-            index_path = out_dir / f"{book_name}.{args.format}{'.split' if args.split else ''}.sync.json"
-            export_sync(index_path, encoded_paths, titles, [body for _, body in chapters],
-                        durations, timed_chapters, split=args.split, fmt=args.format,
-                        title=book_title, author=book_author,
-                        source={"filename": path.name, "sha256": settings["source"]})
-            print(f"  -> {index_path.name} + WebVTT timed text")
-            if args.readalong_epub:
-                from export_readalong import export_readalong
-                readalong = export_readalong(index_path, out_dir / f"{book_name}.readalong.epub",
-                                             args.readalong_language)
-                print(f"  -> {readalong.name} (EPUB Media Overlays)")
+            print("Validating encoded audio...", flush=True)
+            for pos, encoded in enumerate(encoded_paths):
+                validate_audio(encoded, durations[pos] if args.split else sum(durations), sample_rate,
+                               titles[pos] if args.split else book_title, book_author, cover_path,
+                               list(zip(titles, durations)) if args.format == "m4b" and not args.split else ())
+            if args.sync_text:
+                readalong = None
+                index_path = stage / f"{book_name}.{args.format}{'.split' if args.split else ''}.sync.json"
+                export_sync(index_path, encoded_paths, titles, [body for _, body in chapters],
+                            durations, timed_chapters, split=args.split, fmt=args.format,
+                            title=book_title, author=book_author,
+                            source={"filename": path.name, "sha256": settings["source"]})
+                print(f"  -> {index_path.name} + WebVTT timed text")
+                if args.readalong_epub:
+                    from export_readalong import export_readalong
+                    readalong = export_readalong(index_path, stage / f"{book_name}.readalong.epub",
+                                                 args.readalong_language)
+                    print(f"  -> {readalong.name} (EPUB Media Overlays)")
+                validate_companions(index_path, encoded_paths, durations, readalong)
     except KeyboardInterrupt:
-        print(f"\nInterrupted. Completed segments saved in {chapters_dir}", file=sys.stderr)
+        print(f"\nInterrupted. Completed checkpoints saved in {chapters_dir}", file=sys.stderr)
         return 130
     except Exception as exc:
-        print(f"\nError: {exc}\nCompleted segments saved in {chapters_dir}", file=sys.stderr)
+        print(f"\nError: {exc}\nCompleted checkpoints saved in {chapters_dir}", file=sys.stderr)
         if args.engine == "qwen" and "out of memory" in str(exc).lower():
-            print("Try --qwen-decoder cpu, --qwen-dtype float16, shorter --chunk-chars, or --device cpu.", file=sys.stderr)
+            print("Resume with the same synthesis settings after freeing GPU memory.", file=sys.stderr)
+            print(shlex.join([sys.executable, *sys.argv]), file=sys.stderr)
         return 1
 
-    if args.keep_cache or args.cached_only:
+    if args.audit:
+        print(f"Audit report: {out_dir / report_path.name}")
+    if compact and not needs_review:
+        try:
+            freed = compact_cache(jobs, sample_rate)
+            print(f"Compacted cache, freed {freed / 1024**2:.1f} MiB. Retained tokens: {chapters_dir}")
+            print("To rebuild lossless WAVs, repeat this command with --keep-cache.")
+        except OSError as exc:
+            print(f"Export succeeded. Cache cleanup incomplete: {exc}", file=sys.stderr)
+    elif needs_review or args.keep_cache or args.cached_only or (args.compact_cache and args.keep_cache is None):
         print(f"Saved reusable chapter audio: {chapters_dir}")
     else:
-        shutil.rmtree(chapters_dir)
-        if not any(chapters_dir.parent.iterdir()):
-            chapters_dir.parent.rmdir()
+        try:
+            shutil.rmtree(chapters_dir)
+            if not any(chapters_dir.parent.iterdir()):
+                chapters_dir.parent.rmdir()
+        except OSError as exc:
+            print(f"Export succeeded. Cache cleanup incomplete: {exc}", file=sys.stderr)
     elapsed = time.monotonic() - started
     print(f"\nDone: {sum(durations)/60:.1f} min audio in {elapsed:.1f}s ({sum(durations)/max(elapsed, .001):.1f}x realtime)")
     print(f"Output: {out_dir.resolve()}")

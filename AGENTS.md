@@ -14,11 +14,14 @@ Run from the repository root (quote paths containing whitespace):
 ```
 
 The launcher selects the tested Qwen3-TTS 1.7B Base configuration: FP32 CUDA
-synthesis, CPU waveform decoder, incremental text conditioning, natural speed,
+speech-token generation followed by a separate FP32 CUDA waveform-decode pass
+(one model in VRAM at a time), incremental text conditioning, natural speed,
 paragraph-aware chunks, local text audit, chaptered M4B (128 kbps AAC), and
 synchronized text. It uses `.venv-qwen/bin/python` and the bundled original
 synthetic narrator `voices/american-literary.wav` plus its `.txt` transcript.
-The audit uses `.venv-audit` or `.venv` and runs separately from synthesis.
+The audit uses `.venv-audit` or `.venv` after synthesis. Whisper tries CUDA
+first, then resumes on CPU if the GPU fails. Use `--audit-device cuda` to
+require CUDA or `--audit-device cpu` to force CPU for new transcriptions.
 On the existing GTX 1080 Ti setup, everything is already configured locally.
 
 ## Command recipes
@@ -29,6 +32,12 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 
 # Audition a complete sentence-bounded passage in a chosen chapter.
 ./render_book.sh "book.epub" --chapter 3 --preview 150
+
+# Optional Faster-Qwen for a NEW book, same voice and natural pace.
+./render_book.sh "book.epub" --fast --preview 150
+
+# Keep lossless WAVs, or rebuild them from a compact cache for later exports.
+./render_book.sh "book.epub" --keep-cache
 
 # Generate a full TXT book, with library metadata and an optional cover.
 ./render_book.sh "book.txt" --title "Book Title" --author "Author" --cover "cover.jpg"
@@ -41,6 +50,15 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 
 # Export already-completed audio as separate MP3 chapters without synthesis.
 ./render_book.sh "book.epub" --cached-only --format mp3 --split
+
+# Inspect completed WAVs and token checkpoints without rendering.
+./render_book.sh "book.epub" --cache-status
+
+# Finish verification and export from completed chapters, requiring GPU audit.
+./render_book.sh "book.epub" --cached-only --audit-device cuda
+
+# Continue a book started with the previous CPU-decoder profile.
+./render_book.sh "book.epub" --reuse-cpu-cache
 
 # Use another synthetic/consented reference WAV with its matching .txt file.
 ./render_book.sh "book.epub" --qwen-reference "voices/another-voice.wav"
@@ -57,13 +75,28 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 - The synchronized JSON is the future AI-assistant integration format.
   It contains original text and narration-segment timestamps, not word-level
   alignment. Keep it with the corresponding audio file.
-- Lossless chapter/segment and audit checkpoints live in
+- Speech-token, lossless chapter/segment and audit checkpoints live in
   `.cache/audio-star-renders/`, separate from finished books. Resume an
-  interrupted job by rerunning the same command. Keep all synthesis options
-  identical to reuse its cache. `--cached-only` fails rather than generating
-  missing audio. `--no-keep-cache` opts out of retained caches.
-- The local audit detects likely omissions/repetition, not pronunciation or
-  acting quality. `--no-audit` is available when explicitly wanted.
+  interrupted job at either pass by rerunning the same command. Keep all synthesis options
+  identical. A CUDA OOM retries once in the active stage.
+- The launcher compacts new staged caches after validated export with no
+  review flags. It retains tokens and transcripts. Existing unmarked caches
+  are preserved. `--keep-cache` keeps WAVs or rebuilds them from tokens.
+  `--cached-only` requires completed chapter WAVs. `--no-keep-cache` removes
+  the matching working cache after success without review flags.
+- `--fast` uses `.venv-qwen-fast`. Optionally add `--qwen-size 0.6b` for
+  lower VRAM. Both flags affect cache identity and output suffix. Keep
+  them on resume. Standard 1.7B and 128 kbps remain the defaults pending
+  listening. See [BENCHMARKS.md](BENCHMARKS.md) for local measurements.
+- For a book started under the previous CPU-decoder default, add
+  `--reuse-cpu-cache` to the original command to import matching complete WAVs
+  without changing the old cache. Add `--cache-status` first to check reuse
+  without rendering. Alternatively use `--qwen-decoder cpu` to retain the old
+  workflow. New books do not need the migration flag.
+- The audit reuses matching transcripts across devices and checks for
+  omissions and repetitions, including nearly identical replayed audio.
+  Review flagged passages by listening. It cannot judge acting or reliably
+  score pronunciation. `--no-audit` is available when explicitly wanted.
 - A full novel can take many hours on the GTX 1080 Ti. Do not start a lengthy
   render when the user only wants a command or preview. Prefer natural pacing
   over speed adjustments and use the established narrator unless asked otherwise.
@@ -71,6 +104,10 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
   without the user's request. Do not rerun benchmarks unless needed.
 
 ## Development
+
+For the next round of full-book improvements, start with
+[IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md). It tracks the listening
+decision, resume reporting, validation, and safe cache cleanup.
 
 The original `audiobook.py` CLI still supports Kokoro, Pocket, VoxCPM2 and Fish
 in their separate environments. Use the README for engine-specific options.
