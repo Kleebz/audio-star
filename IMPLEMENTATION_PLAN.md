@@ -379,8 +379,7 @@ rendered successfully, using 839 and 640 positions respectively.
   chapters split across consecutive files and skip standalone image links
   labeled “back”. Use a new extraction version only for affected EPUBs.
 - [x] Inspect all 61 chapter openings in the downloaded *Pride and Prejudice*
-  edition. The two front-matter sections put Chapter I at CLI chapter 3.
-  Preflight passed without starting a full render.
+  edition. See section 14 for updated numbering after contents cleanup.
 
 ## 13. Chapter repair
 
@@ -391,6 +390,19 @@ rendered successfully, using 839 and 640 positions respectively.
 - [x] Verify the two-chapter Faster-Qwen sample. A chapter 1 replacement
   moved chapter 2 by 170 ms. Both transcripts were reused on acceptance.
   Rebuilding from tokens reproduced the updated book byte for byte.
+
+## 14. Source completeness before synthesis
+
+- [x] Preserve short TXT introductions, heading-only sections, ambiguous
+  EPUB titles, captions and supplementary text. Check extracted chapters
+  against the reading-order text before selecting a preview or chapter.
+- [x] Report exclusions through `--import-report` and save the report beside
+  other local reports for library renders. Flag detached text for review.
+- [x] Compare against four local EPUB baselines. *A Tale of Two Cities* and
+  *Grimms' Fairy Tales* lost only linked contents lists. The finished
+  31-chapter book kept identical text and all 3,372 cached audio segments.
+  *Pride and Prejudice* retained the preface, 61 story chapters and 67
+  captions. Chapter I is now CLI chapter 2 in this edition.
 
 ## Later candidates
 

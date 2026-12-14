@@ -38,6 +38,7 @@ from engines import (DEFAULT_VOICES, KOKORO_VOICES, POCKET_VOICES, QWEN_SMALL_MO
 from narration import load_pronunciations, cache_key, narration_chunks, preview_excerpt, render_chapter, valid_wav, chapter_audit_entries
 from library_output import check_destination, read_metadata
 from preflight import lock_paths, preflight
+from import_check import ImportReport, clean_markup, compact, heading_title, space_headings
 from chapter_regen import ChapterRetake, active_jobs
 from render_output import staged_exports, validate_audio, validate_companions
 from qwen_staged import compact_cache, ChapterJob, QwenGpuDecoder, cache_status, legacy_cpu_cache, prepare_audio, reuse_cpu_audio
@@ -89,14 +90,27 @@ def unwrap_hard_wraps(text: str) -> str:
     return text
 
 
-def strip_gutenberg_boilerplate(text: str) -> str:
-    # Strip Gutenberg boilerplate only when explicit markers are present.
-    text = re.split(r"(?im)^\*{3}\s*END OF (?:THE|THIS) PROJECT GUTENBERG.*$", text)[0]
-    return re.split(r"(?im)^\*{3}\s*START OF (?:THE|THIS) PROJECT GUTENBERG.*$", text)[-1]
+def strip_gutenberg_boilerplate(text: str, report: ImportReport, document: str) -> str:
+    markers = list(re.finditer(r"(?im)^\*{3}[ \t]*(START|END) OF (?:THE|THIS) PROJECT GUTENBERG.*$", text))
+    if not markers:
+        return text
+    if [m[1].upper() for m in markers] != ["START", "END"] or not all(
+            m[0].rstrip().endswith("***") for m in markers):
+        report.warnings.append(f"Ambiguous Gutenberg markers in {document}. Kept the text.")
+        report.changed = True
+        return text
+    report.exclude(document, "Gutenberg header", text[:markers[0].end()])
+    report.exclude(document, "Gutenberg footer", text[markers[1].start():])
+    return text[markers[0].end():markers[1].start()]
 
 
-def read_txt(path: Path, unwrap: bool = True) -> list[tuple[str, str]]:
-    text = strip_gutenberg_boilerplate(path.read_text(encoding="utf-8-sig", errors="replace"))
+def read_txt(path: Path, unwrap: bool = True, *, report=None) -> list[tuple[str, str]]:
+    report = report or ImportReport()
+    text = path.read_text(encoding="utf-8-sig")
+    text = space_headings(strip_gutenberg_boilerplate(text, report, path.name), report)
+    # Allow the narrator's sentence stop after headings, but no edits to prose.
+    report.expected.append(CHAPTER_RE.sub(
+        lambda m: m[0] if m[0].rstrip().endswith((".", "!", "?")) else m[0] + ".", text))
 
     def body_text(body):
         return (unwrap_hard_wraps(body) if unwrap else body).strip()
@@ -108,15 +122,18 @@ def read_txt(path: Path, unwrap: bool = True) -> list[tuple[str, str]]:
         return [(path.stem, body)] if body else []
     chapters = []
     intro = body_text(text[:matches[0].start()])
-    if len(intro) > 50:
+    if intro:
+        if len(intro) <= 50:
+            report.changed = True
         chapters.append(("00_intro", intro))
     for i, m in enumerate(matches):
         title = m.group(0).strip()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
         body = body_text(text[m.end():end])
-        if body:
-            spoken_title = title if title.endswith((".", "!", "?")) else title + "."
-            chapters.append((safe_name(f"{i+1:02d}_{title}"), f"{spoken_title}\n\n{body}"))
+        if not body:
+            report.changed = True
+        spoken_title = title if title.endswith((".", "!", "?")) else title + "."
+        chapters.append((safe_name(f"{i+1:02d}_{title}"), f"{spoken_title}\n\n{body}".strip()))
     return chapters
 
 
@@ -127,11 +144,12 @@ def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
     return chapters
 
 
-def extract_epub(book):
+def extract_epub(book, *, report=None):
     """Return narration text and the matching checkpoint extraction version."""
     from ebooklib import epub, ITEM_DOCUMENT
     from bs4 import BeautifulSoup, NavigableString
 
+    report = report or ImportReport()
     version = "gutenberg-clean-html-v3"
     illustrated = "illustrated-epub-v4"
     chapters = []
@@ -142,7 +160,7 @@ def extract_epub(book):
         # local book text and belong to the publisher's spine.
         return item is not None and (
             item.get_type() == ITEM_DOCUMENT or item.media_type == "text/html"
-        ) and not isinstance(item, epub.EpubNav)
+        )
     def normalize_href(href):
         return posixpath.normpath(unquote(href))
 
@@ -164,64 +182,70 @@ def extract_epub(book):
         href = urlsplit(getattr(entry, "href", "") or "")
         if href.path and href.fragment and not href.scheme and not href.netloc:
             toc_anchors.setdefault(normalize_href(href.path), {})[unquote(href.fragment)] = getattr(entry, "title", "")
-    skip_documents = set()
+    guide_types = {}
     for reference in book.guide:
         href = urlsplit(reference.get("href", "") or "")
         if reference.get("type") in ("cover", "toc") and href.path and not href.fragment and not href.scheme and not href.netloc:
-            skip_documents.add(normalize_href(href.path))
+            guide_types[normalize_href(href.path)] = reference["type"]
     # Spine is the publisher's reading order; manifest order is not.
     items = []
     seen = set()
     for entry in book.spine:
         item_id, linear = entry if isinstance(entry, tuple) else (entry, "yes")
         item = book.get_item_with_id(item_id)
-        if linear != "no" and is_text_document(item) and item_id not in seen:
+        if item is None:
+            raise ValueError(f"Missing EPUB reading-order document: {item_id}")
+        if is_text_document(item) and item_id not in seen:
+            if linear == "no" and not isinstance(item, epub.EpubNav):
+                report.warnings.append(f"Included supplementary document {item.get_name()}.")
+                report.changed = True
             items.append(item)
             seen.add(item_id)
     if not book.spine:
         items = [item for item in book.get_items() if is_text_document(item)]
+    # Navigation files outside the spine contain no reading-order chapters.
+    # Report other detached text resources for review instead of guessing order.
+    if book.spine:
+        for item in book.get_items():
+            if (is_text_document(item) and item.id not in seen and not isinstance(item, epub.EpubNav)):
+                page = BeautifulSoup(item.get_content(), "html.parser")
+                extra = (page.body or page).get_text(" ", strip=True)
+                if extra:
+                    report.exclude(item.get_name(), "outside EPUB reading order", extra)
+                    report.warnings.append(f"Text outside the reading order in {item.get_name()}. See --import-report.")
     previous_part = None
-    for idx, item in enumerate(items):
+    idx = 0
+    for item in items:
         item_name = normalize_href(item.get_name())
         # Ebookmaker splits large files between paragraphs even if the
         # chapter continues. Require consecutive parts and real TOC anchors.
         part = re.fullmatch(r"(.+)-(\d+)\.htm\.xhtml", item_name)
         continuation = part and previous_part == (part[1], int(part[2]) - 1)
         previous_part = None
-        if item_name in skip_documents or isinstance(item, epub.EpubCoverHtml):
-            continue
         soup = BeautifulSoup(item.get_content(), "html.parser")
         body = soup.body or soup
-        # Project Gutenberg EPUBs may put thousands of words of licensing
-        # material in the same XHTML document as the story. Remove its
-        # explicitly marked boilerplate, not arbitrary copyright paragraphs.
-        for tag in list(body.select(".pg-boilerplate, #pg-header, #pg-footer")):
-            if tag.parent is not None:
-                tag.decompose()
-        for tag in body(["script", "style", "nav"]):
-            tag.decompose()
-        for tag in list(body.select(".pagenum, [role='doc-pagebreak']")):
-            if tag.parent is not None:
-                tag.decompose()
-        if (body.select_one("img.x-ebookmaker-wrapper") and body.select_one('a[title="back"]')
-                and body.get_text(strip=True) == "back"):
+        guide_type = guide_types.get(item_name)
+        if isinstance(item, epub.EpubCoverHtml):
+            guide_type = "cover"
+        if clean_markup(body, item_name, report, guide_type=guide_type):
             version = illustrated
-            continue
-        # In illustrated editions the first character can exist only as
-        # alt text. Preserve the original spacing after the image, including
-        # single-letter words. Never read generic illustration descriptions.
-        for image in body.select(".letra img[alt], .dropcap img[alt], img.dropcap[alt]"):
-            letter = image["alt"].strip()
-            if re.fullmatch(r"""[“‘"']?[^\W\d_]""", letter):
-                image.replace_with(NavigableString(letter))
-                version = illustrated
-        for placeholder in list(body.find_all("span", id=lambda value: value and value.startswith("img_"))):
-            if placeholder.get_text(strip=True).casefold() in ("[illustration]", "[image]"):
-                placeholder.decompose()
+        if isinstance(item, epub.EpubNav):
+            if not body.get_text(strip=True):
+                continue
+            report.changed = True
+        idx += 1
+        for heading in body.find_all(["h1", "h2", "h3", "h4", "h5", "h6"]):
+            for node in list(heading.strings):
+                if not node.find_parent(class_="caption") and not node.find_parent("figcaption"):
+                    spaced = space_headings(str(node), report)
+                    if spaced != node:
+                        node.replace_with(NavigableString(spaced))
         title_tag = body.find(["h1", "h2", "h3"])
         page_number = re.fullmatch(r"page[_-]?(\d+)", Path(item.get_name()).stem, re.I)
         title = (title_tag.get_text(" ", strip=True) if title_tag else
-                 f"Page {page_number.group(1)}" if page_number else f"Section {idx+1}")
+                 f"Page {page_number.group(1)}" if page_number else f"Section {idx}")
+        if title_tag:
+            title = heading_title(title_tag, title, report)
         anchors = toc_anchors.get(item_name, {})
         markers = []
         if len(anchors) > 1:
@@ -231,19 +255,33 @@ def extract_epub(book):
                     continue
                 marker = f"\ue000AUDIOSTAR_TOC_{len(markers)}\ue001"
                 tag.insert_before(NavigableString(f"\n\n{marker}\n\n"))
-                markers.append((anchor, marker, anchors[anchor] or title))
+                markers.append((anchor, marker, heading_title(tag, anchors[anchor] or title, report)))
         # Inline elements (italics, links, emphasis) stay in their sentences.
         for tag in body.find_all(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li",
                                  "blockquote", "div", "section", "br", "hr"]):
             tag.insert_before(NavigableString("\n\n"))
             tag.insert_after(NavigableString("\n\n"))
-        text = body.get_text()
-        text = strip_gutenberg_boilerplate("\n\n".join(re.sub(r"\s+", " ", part).strip()
-                           for part in re.split(r"\n\s*\n", text) if part.strip())
-                           ).strip()
-        if len(text) < 200 and (re.search(r"\b(cover|contents|copyright)\b", title, re.I) or
-                                re.fullmatch(r"(?:cover|coverpage|toc|contents|copyright)(?:[_-].*)?", Path(item.get_name()).stem, re.I)):
-            continue
+        # Adjacent table cells may have no whitespace or block delimiters.
+        for cell in body.select("td, th"):
+            sibling = cell.next_sibling
+            if (getattr(sibling, "name", None) in ("td", "th")
+                    and cell.get_text()[-1:].strip() and sibling.get_text()[:1].strip()):
+                cell.insert_after(NavigableString(" "))
+                report.changed = True
+        text = "\n\n".join(re.sub(r"\s+", " ", block).strip()
+                           for block in re.split(r"\n\s*\n", body.get_text()) if block.strip()).strip()
+        if "***" in text:
+            before = len(report.exclusions)
+            text = strip_gutenberg_boilerplate(text, report, item_name).strip()
+            if len(report.exclusions) != before:
+                header, footer = report.exclusions[before:]
+                report.expected[-1] = compact(report.expected[-1]).removeprefix(
+                    compact(header["text"])).removesuffix(compact(footer["text"]))
+        # Earlier versions dropped short sections on a title or filename match.
+        # Retaining them changes chapter numbers, so isolate only affected caches.
+        if text and len(text) < 200 and (re.search(r"\b(cover|contents|copyright)\b", title, re.I) or
+                re.fullmatch(r"(?:cover|coverpage|toc|contents|copyright)(?:[_-].*)?", Path(item_name).stem, re.I)):
+            report.changed = True
         if markers:
             # The markers have been inserted in document order. Keep any
             # unanchored introduction and never discard source text.
@@ -263,7 +301,7 @@ def extract_epub(book):
             continue
         if text:
             chapters.append((safe_name(f"{len(chapters)+1:02d}_{title}"), text))
-    return chapters, version
+    return chapters, "source-preserving-v5" if report.changed else version
 
 
 def safe_name(s: str) -> str:
@@ -451,6 +489,8 @@ def run(stack) -> int:
                         help="rebuild the book with the latest completed preview of chapter N")
     ap.add_argument("--chapter-pronunciations", type=Path, metavar="JSON",
                     help="additional pronunciation rules for --regen-chapter only")
+    ap.add_argument("--import-report", action="store_true",
+                    help="print JSON with excluded source text and exit before synthesis")
     ap.add_argument("--inspect", action="store_true", help="list chapters without loading a model")
     ap.add_argument("--paragraph-pause", type=float, default=.45, metavar="SECONDS")
     ap.add_argument("--sentence-pause", type=float, default=.15, metavar="SECONDS")
@@ -546,12 +586,22 @@ def run(stack) -> int:
     if path.suffix.lower() not in (".txt", ".epub"):
         ap.error("supported file types: .txt and .epub")
     epub_book = None
-    if path.suffix.lower() == ".epub":
-        from ebooklib import epub
-        epub_book = epub.read_epub(str(path))
-        chapters, extraction = extract_epub(epub_book)
-    else:
-        chapters = read_txt(path, unwrap=not args.no_unwrap)
+    source_report = ImportReport()
+    try:
+        if path.suffix.lower() == ".epub":
+            from ebooklib import epub
+            epub_book = epub.read_epub(str(path))
+            chapters, extraction = extract_epub(epub_book, report=source_report)
+        else:
+            chapters = read_txt(path, unwrap=not args.no_unwrap, report=source_report)
+        import_data = source_report.as_dict(path, chapters)
+    except (ValueError, OSError) as exc:
+        ap.error(f"Cannot import {path.name}: {exc}")
+    if args.import_report:
+        print(json.dumps(import_data, ensure_ascii=False, indent=2))
+        return 0
+    if not args.cache_status:
+        source_report.describe(import_data)
     if not chapters:
         ap.error("no chapters found")
     if chapter_number is not None and not 1 <= chapter_number <= len(chapters):
@@ -723,6 +773,8 @@ def run(stack) -> int:
     }
     if epub_book is not None:
         settings["epub_text_extraction"] = extraction
+    elif source_report.changed:
+        settings["txt_text_extraction"] = "source-preserving-v1"
     if replacements:
         # Source-first chunking keeps pronunciation replacements paired to
         # their original text; don't reuse a pre-change pronunciation cache.
@@ -859,6 +911,13 @@ def run(stack) -> int:
         ap.error(str(exc))
     if args.preflight:
         return 0
+    if args.library:
+        report_path = out_dir / report_dir / f"{safe_name(path.stem)}.{settings['source'][:12]}.import.json"
+        try:
+            source_report.save(report_path, import_data)
+        except (ValueError, OSError) as exc:
+            ap.error(f"Cannot save import report: {exc}")
+        print(f"Import report: {report_path}")
     if args.regen_chapter:
         repair.start()
     if old_cache:

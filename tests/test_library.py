@@ -140,6 +140,8 @@ def test_library_export_import_and_preview(tmp_path, monkeypatch):
         assert audiobook.main() == 0
 
     run("--library", "--preview", "20")
+    report = json.loads(next((out / "reports").glob("*.import.json")).read_text())
+    assert report["source"] == source.name and report["chapters"] == 1
     assert list((out / "previews").glob("*.m4b")) and not (out / "library").exists()
     run()
     old = out / "old_source.m4b"

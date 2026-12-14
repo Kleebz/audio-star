@@ -31,6 +31,7 @@ and verifier models are already cached; use `--no-offline` if downloads are need
 ```sh
 ./render_book.sh book.epub --inspect
 ./render_book.sh book.epub --preflight
+./render_book.sh book.epub --import-report
 ./render_book.sh book.epub --series "Series Name" --series-number 2
 ./render_book.sh book.epub --preview 120 --chapter 2
 ./render_book.sh book.epub --title "Book Title" --author "Author Name"
@@ -87,13 +88,35 @@ checkpoint, an audit entry and its own synchronized text cue. Keep the
 cannot fit, try a shorter narrator reference. Automatic pronunciation
 substitutions stay off.
 
-For illustrated EPUBs, the importer restores decorative initials from
-letter-sized image descriptions in marked drop caps. It joins continuation
-paragraphs across numbered Gutenberg files and skips standalone image
-wrappers containing only a back link. Books affected by these corrections
-use a separate cache version to keep older chapter audio intact. Use
-`--inspect` to check chapter numbers. Front matter and captions can still
-be part of the narration.
+### Check what will be narrated
+
+The importer checks the **whole book** before selecting a chapter or preview.
+It compares the non-whitespace characters in the extracted chapters, in order,
+with the source text after recorded exclusions, restored drop caps and TXT
+heading punctuation. A mismatch stops the run before synthesis. The speech
+audit later checks the recording against the extracted text.
+
+Use `--preflight` for counts and warnings. Use `--import-report` alone to
+print the excluded text, reasons and source documents as JSON without loading
+models or writing files. Normal library renders save the same information in
+`out/reports/*.import.json`. Reports may contain substantial excerpts, so keep
+them local. Run `--inspect` to check chapter numbers after cleanup.
+
+- TXT input uses UTF-8. Short dedications, introductions and standalone
+  headings survive. Explicit paired Gutenberg markers delimit the book.
+- EPUB input follows the reading order, including supplementary text.
+  The importer skips identified navigation, marked page numbers, linked
+  illustration indexes, empty image labels and Gutenberg boilerplate.
+  It keeps captions, prefaces, footnotes and ordinary tables. Decorative
+  initials can be restored from marked drop caps. Joined headings such as
+  `CHAPTERXXVII` gain a space.
+- The check covers parsed text. It cannot read words embedded in pictures,
+  judge the meaning of an exclusion or guarantee correct table layout.
+  Inspect warnings for text outside the EPUB reading order. The renderer
+  leaves those detached resources out of narration.
+- Changed extraction rules use a separate cache identity for affected books.
+  Keep old checkpoints. Use a fresh `--out` if the existing library folder
+  belongs to a different render.
 
 **Fresh installation for the GTX 1080 Ti**
 
@@ -540,6 +563,7 @@ implemented; transcription alone cannot reliably detect such errors.
 | `--chapter-pronunciations FILE` | off | Pronunciation JSON for the replacement chapter only |
 | `--accept-chapter N` | off | Rebuild the local book with the latest completed take |
 | `--inspect` | off | List detected chapters, no synthesis |
+| `--import-report` | off | Print the source verification summary and excluded text as JSON, then exit |
 | `--offline` | off | Require cached model/voice assets |
 | `--list-voices` | off | List common voice presets for selected engine |
 | `--no-unwrap` | off | TXT: retain single line breaks (e.g. poetry) |

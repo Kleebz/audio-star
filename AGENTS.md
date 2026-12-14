@@ -33,6 +33,9 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 # Check language, chapters, runtime, space, VRAM and conflicts without rendering.
 ./render_book.sh "book.epub" --preflight
 
+# Review source exclusions as JSON without rendering or writing files.
+./render_book.sh "book.epub" --import-report
+
 # Override missing series information.
 ./render_book.sh "book.epub" --series "Series Name" --series-number 2
 
@@ -97,6 +100,10 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 - Automatic preflight flags suspect chapters and checks disk space and
   conflicting jobs. Confirm the source before overriding a language mismatch
   with `--lang`. Estimates are approximate.
+- Whole-book import verification runs before previews and synthesis. Check
+  `--import-report` for excluded text and `--inspect` for current numbering.
+  Library renders save `out/reports/*.import.json` separately from the speech
+  audit. Keep reports local. They can contain source excerpts.
 - Chapter replacement needs the original input, matching cache, sync JSON and
   local audio. Repeat the original runtime, output and bitrate options for
   both steps. Use `--inspect` for numbering. For chapter-specific rules,

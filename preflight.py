@@ -98,7 +98,7 @@ def check_text(chapters, language, narration, require_english):
         if match or (len(chapters) > 1 and len(text.split()) < 30):
             flags.append(f"{i} ({match[0] if match else 'very short'})")
     if flags:
-        print("  Review chapters with --inspect: " + ", ".join(flags) + ". No text removed.")
+        print("  Review chapters with --inspect: " + ", ".join(flags) + ". Kept these sections.")
     likely = detected or declared
     if likely and likely not in ("en", "eng", "english", "und", "mul", "zxx") and narration.lower() in ("english", "en"):
         message = "Possible language mismatch. Verify with --inspect and set --lang explicitly."
