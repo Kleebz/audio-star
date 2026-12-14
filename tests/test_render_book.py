@@ -15,7 +15,8 @@ import pytest
     (["--qwen-decoder", "cpu"], False),
     (["--qwen-decoder=cpu"], False),
     (["--qwen-dtype", "float16"], False),
-    (["--qwen-base-text-mode=full"], False),
+    (["--qwen-base-text-mode=full"], True),
+    (["--qwen-base-text-mode", "streaming"], True),
     (["--qwen-size", "0.6b"], True),
 ])
 def test_launcher_selects_matching_runtime(tmp_path, options, fast):
@@ -36,3 +37,8 @@ def test_launcher_selects_matching_runtime(tmp_path, options, fast):
     assert "--library" in lines
     assert lines[lines.index("--bitrate") + 1] == "64"
     assert lines[lines.index("A Book.epub") + 1:] == options
+    profile = lines[:lines.index("A Book.epub")]
+    if fast:
+        assert "--qwen-base-text-mode" not in profile  # auto-resume or full
+    else:
+        assert profile[profile.index("--qwen-base-text-mode") + 1] == "streaming"

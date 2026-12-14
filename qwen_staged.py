@@ -8,7 +8,7 @@ import os
 import shutil
 import sys
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from unittest.mock import patch
 from zipfile import BadZipFile
@@ -16,7 +16,12 @@ from zipfile import BadZipFile
 import numpy as np
 
 from engines import finish_qwen_audio, qwen_model_snapshot
-from narration import Chunk, atomic_wav, cache_key, clean_audio, segment_cache_path, valid_wav
+from narration import (Chunk, atomic_wav, cache_key, clean_audio, narration_chunks,
+                       segment_cache_path, valid_wav)
+
+
+class ContextExhausted(ValueError):
+    """Only this failure is retried with smaller pieces of the same text."""
 
 
 @dataclass(frozen=True)
@@ -24,10 +29,46 @@ class ChapterJob:
     target: Path
     segments: Path
     chunks: list[Chunk]
+    paragraph_pause: float = .45
+    sentence_pause: float = .15
+    replacements: dict[str, str] | None = None
+    preserve_lines: bool = False
+
+    def _split(self, chunk: Chunk) -> list[Chunk]:
+        source = chunk.source_text or chunk.text
+        size = max(len(source), len(chunk.text))
+        if size <= 32:
+            raise ContextExhausted("Context exhausted even on a short passage. Try a shorter voice reference.")
+        limit = 320 if size > 320 else max(32, (size + 1) // 2)
+        parts = narration_chunks(source, self.replacements or {}, limit,
+                                 self.paragraph_pause, self.sentence_pause,
+                                 preserve_lines=self.preserve_lines, continuous_context=True)
+        # A multi-word pronunciation rule could straddle the new boundary.
+        spoken = "".join("".join(c.text.split()) for c in parts)
+        if len(parts) < 2 or spoken != "".join(chunk.text.split()):
+            raise ContextExhausted("Cannot split this passage without changing the narration. "
+                                   "Check pronunciation overrides and the voice reference.")
+        parts[-1] = replace(parts[-1], pause=chunk.pause)
+        return parts
+
+    def pieces(self, wav: Path, chunk: Chunk, *, split=False):
+        # The directory commits a deterministic split before the first child
+        # is generated. Other segments retain their original checkpoint names.
+        folder = wav.with_suffix(".parts")
+        if folder.is_symlink():
+            raise ValueError(f"Unsafe split cache: {folder}")
+        if not split and not folder.is_dir():
+            yield wav, chunk
+            return
+        parts = self._split(chunk)
+        if split:
+            folder.mkdir(parents=True, exist_ok=True)
+        for i, part in enumerate(parts):
+            yield from self.pieces(segment_cache_path(folder, i, part), part)
 
     def waves(self):
-        return [(segment_cache_path(self.segments, i, chunk), chunk)
-                for i, chunk in enumerate(self.chunks)]
+        return [piece for i, chunk in enumerate(self.chunks)
+                for piece in self.pieces(segment_cache_path(self.segments, i, chunk), chunk)]
 
 
 @dataclass(frozen=True)
@@ -166,7 +207,7 @@ def _run_pass(label, todo, total, factory, process):
                 try:
                     if model is None:
                         model = factory()
-                    process(model, wav, chunk)
+                    process(model, chapter, wav, chunk)
                     break
                 except RuntimeError as exc:
                     if not _is_cuda_oom(exc):
@@ -196,25 +237,53 @@ def _run_pass(label, todo, total, factory, process):
 
 def prepare_audio(jobs: list[ChapterJob], rate: int, talker_factory, decoder_factory) -> None:
     """Checkpoint all missing tokens, release talker, then decode missing WAVs."""
-    total = sum(len(job.chunks) for job in jobs)
-    pending = [(chapter, segment, wav, chunk)
-               for chapter, job in enumerate(jobs, 1) if not valid_wav(job.target, rate)
-               for segment, (wav, chunk) in enumerate(job.waves(), 1) if not valid_wav(wav, rate)]
+    def remaining():
+        pending = []
+        total = 0
+        for chapter, job in enumerate(jobs, 1):
+            waves = job.waves()
+            total += len(waves)
+            if not valid_wav(job.target, rate):
+                pending.extend((chapter, segment, wav, chunk)
+                               for segment, (wav, chunk) in enumerate(waves, 1)
+                               if not valid_wav(wav, rate))
+        return total, pending
+
+    total, pending = remaining()
     if not pending:
         print(f"All {total} segments already cached as audio.", flush=True)
         return
     missing = [item for item in pending if read_tokens(item[2].with_suffix(".npz")) is None]
 
-    def generate(talker, wav, chunk):
-        save_tokens(wav.with_suffix(".npz"), generate_tokens(talker, chunk.text))
+    split = False
 
-    def decode(decoder, wav, chunk):
+    def generate(talker, chapter, wav, chunk):
+        nonlocal split
+        if not wav.with_suffix(".parts").is_dir():
+            try:
+                tokens = generate_tokens(talker, chunk.text)
+            except ContextExhausted:
+                pass
+            else:
+                save_tokens(wav.with_suffix(".npz"), tokens)
+                return
+            # Leave the handler before retrying to release failed CUDA tensors.
+            split = True
+            print(f"\nContext limit in chapter {chapter}, {wav.stem}. Retrying smaller pieces.", flush=True)
+        # A CUDA reload may also re-enter this parent after some children succeeded.
+        for path, part in jobs[chapter - 1].pieces(wav, chunk, split=True):
+            if not valid_wav(path, rate) and read_tokens(path.with_suffix(".npz")) is None:
+                generate(talker, chapter, path, part)
+
+    def decode(decoder, chapter, wav, chunk):
         tokens = read_tokens(wav.with_suffix(".npz"))
         if tokens is None:
             raise ValueError(f"Missing or invalid speech tokens: {wav.with_suffix('.npz')}")
         atomic_wav(wav, clean_audio(decoder.decode(tokens), rate), rate)
 
     _run_pass("Stage 1/2: speech tokens", missing, total, talker_factory, generate)
+    if split:
+        total, pending = remaining()
     _run_pass("Stage 2/2: GPU waveform decoding", pending, total, decoder_factory, decode)
 
 
@@ -263,11 +332,12 @@ def cache_status(jobs: list[ChapterJob], root: Path, rate: int, old: Path | None
 
     complete = audio = tokens = missing = 0
     for job in jobs:
+        waves = job.waves()
         if available(job.target):
             complete += 1
-            audio += len(job.chunks)
+            audio += len(waves)
             continue
-        for wav, _ in job.waves():
+        for wav, _ in waves:
             if available(wav):
                 audio += 1
             elif read_tokens(wav.with_suffix(".npz")) is not None:

@@ -21,7 +21,7 @@ launcher on Linux (the selected synthetic narrator is bundled):
 
 It uses Faster-Qwen with Qwen3-TTS 1.7B Base in FP32, separate GPU generation and
 GPU waveform-decoding passes (only one model occupies VRAM at a time),
-incremental text conditioning, natural speed, chapter-aware segments, local
+full-text conditioning per segment, natural speed, chapter-aware segments, local
 speech verification, synchronized text companions, and 64 kbps AAC in a
 single M4B with chapter markers.
 The bundled narrator is `voices/american-literary.wav`; override it with
@@ -61,18 +61,39 @@ and legacy flat exports.
 # Resume a standard Qwen render started before the switch to Faster-Qwen.
 ./render_book.sh book.epub --no-fast --cache-status
 ./render_book.sh book.epub --no-fast
+# Explicitly select a previous Faster-Qwen incremental render.
+./render_book.sh book.epub --qwen-base-text-mode streaming
+# Try full text in a separate library if an earlier edition exists.
+./render_book.sh book.epub --qwen-base-text-mode full --out out_full
 # Override the AAC target without changing synthesis or its cache key.
 ./render_book.sh book.epub --bitrate 128
 # Smaller checkpoint, lower VRAM. Use --no-offline for its first download.
 ./render_book.sh book.epub --qwen-size 0.6b --preview 150
 ```
 
-Keep the same runtime and size on resume. Earlier `--fast` commands still
-work. `--reuse-cpu-cache` and `--qwen-decoder cpu` select standard Qwen
-automatically. The graph runtime uses a pinned internal API with a
-1,024-position context including the voice prompt. A segment that exhausts
-the context fails before saving partial speech. Test long references
-on a short preview first.
+Keep the same runtime and size on resume. New Faster-Qwen jobs supply the
+whole segment to the model up front for smoother pacing. If only an exact
+incremental cache matches, the launcher resumes it automatically. If both
+exist, full text wins unless you request `streaming`. Each mode has its own
+cache. `--reuse-cpu-cache` and `--qwen-decoder cpu` select standard Qwen
+automatically. The standard launcher profile retains incremental input.
+For older standard full-text jobs use `--no-fast --qwen-base-text-mode full`.
+
+Faster-Qwen shares 1,024 positions between the reference, text and speech.
+When a passage runs out of room the renderer discards the incomplete
+speech and retries only that passage in smaller pieces. Each piece gets a
+checkpoint, an audit entry and its own synchronized text cue. Keep the
+`.parts` directories with the other checkpoints. If even a short passage
+cannot fit, try a shorter narrator reference. Automatic pronunciation
+substitutions stay off.
+
+For illustrated EPUBs, the importer restores decorative initials from
+letter-sized image descriptions in marked drop caps. It joins continuation
+paragraphs across numbered Gutenberg files and skips standalone image
+wrappers containing only a back link. Books affected by these corrections
+use a separate cache version to keep older chapter audio intact. Use
+`--inspect` to check chapter numbers. Front matter and captions can still
+be part of the narration.
 
 **Fresh installation for the GTX 1080 Ti**
 
@@ -417,6 +438,41 @@ voices of the same language). Pocket uses a single voice. See the
 and [Pocket voice documentation](https://github.com/kyutai-labs/pocket-tts)
 for more voice and language information.
 
+### Replace a chapter
+
+Use the original book command with the same source, narrator, runtime, output
+folder, format and bitrate. Keep the local book, its sync JSON and its render
+cache. A compact cache works. Check the index with `--inspect` because the
+preface may count as a chapter.
+
+```sh
+./render_book.sh book.epub --regen-chapter 3
+```
+
+Listen to the WAV printed under `out/previews/`. The published book stays
+unchanged. Running the command again resumes an interrupted preview or makes
+a fresh take if the preview finished. The new preview replaces the previous
+WAV. With compact caching, Audio-Star also reclaims the superseded take's
+recoverable WAVs and keeps its tokens. To try a chapter-specific spelling,
+add `--chapter-pronunciations fixes.json` to the preview command. Use the
+[pronunciation dictionary format](#custom-pronunciations) below. The original
+text stays intact and the cache saves the rules with the take.
+
+When the latest take sounds right, publish it locally with this command.
+
+```sh
+./render_book.sh book.epub --accept-chapter 3
+```
+
+Acceptance reuses the preview and the other chapters' cached narration. It
+can take time to decode retained tokens and encode the combined M4B again.
+It refreshes chapter markers, synchronized text, the enabled audit and any
+existing read-along EPUB. Split exports retain the other audio files' bytes.
+Later full exports from this cache use the accepted take. Finish one chapter
+at a time because a preview is tied to the exact edition you started with.
+Add `--preflight` to either command to check readiness without rendering.
+Copy the updated folder to Audiobookshelf separately if you host it elsewhere.
+
 ### Custom pronunciations
 
 A book-specific pronunciation dictionary is an optional fallback for uncommon
@@ -480,6 +536,9 @@ implemented; transcription alone cannot reliably detect such errors.
 | `--readalong-language` | EPUB language or `en` | BCP 47 language tag for the narrated EPUB |
 | `--preview [WORDS]` | off | Approx. N words of selected/first chapter, ending at a sentence boundary when possible |
 | `--chapter N` | all | Select a 1-based chapter |
+| `--regen-chapter N` | off | Audition a replacement chapter for a completed book |
+| `--chapter-pronunciations FILE` | off | Pronunciation JSON for the replacement chapter only |
+| `--accept-chapter N` | off | Rebuild the local book with the latest completed take |
 | `--inspect` | off | List detected chapters, no synthesis |
 | `--offline` | off | Require cached model/voice assets |
 | `--list-voices` | off | List common voice presets for selected engine |
@@ -830,6 +889,14 @@ in `possible_replay` are relative to the segment start. The check can miss
 short, differently delivered or cross-segment repeats. Listen to flagged
 passages before making corrections. Verification leaves the audio untouched
 and cannot certify pronunciation or acting quality.
+
+The report also includes `listening_warnings` with chapter-relative times.
+The verifier checks 3–90 second clips for internal pauses of at least three
+seconds below −55 dBFS, using 100 ms windows. With five or more eligible
+clips it also flags levels at least 10 dB above or below the book median,
+using each clip's 90th percentile RMS level. These are listening cues.
+A dramatic pause or a whisper may be intentional. They do not change
+transcript scores, trigger retries or affect cache cleanup.
 
 ### Future optional multi-character narration
 

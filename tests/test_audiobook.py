@@ -273,3 +273,58 @@ class TestReadEpub:
         assert "actual chapter text" in body
         assert "alert" not in body
         assert "color: red" not in body
+
+
+def test_illustrated_epub_restores_image_initials_only(tmp_path):
+    from ebooklib import epub
+    from audiobook import extract_epub
+    path = tmp_path / "illustrated.epub"
+    _build_epub(path, [
+        ("chapter.xhtml", '<h2>Chapter II</h2><p><span class="letra">\n<img alt="M"/></span>R. BENNET</p>'
+         '<p><span class="letra"><img alt="“I"/></span> hope.</p>'
+         '<p><span class="dropcap"><img alt="W"/></span>HEN she returned.</p>'
+         '<p><img class="dropcap" alt=""/>ELIZABETH</p>'
+         '<p><img alt="Q"/><img alt="A sketch of a lake"/>The end.</p>'),
+        ("plate.xhtml", '<img class="x-ebookmaker-wrapper" src="cover.jpg" alt=""/>'
+         '<a title="back" href="chapter.xhtml">back</a>'),
+    ])
+    chapters, profile = extract_epub(epub.read_epub(str(path)))
+    assert profile == "illustrated-epub-v4"
+    assert chapters == [("01_Chapter_II", "Chapter II\n\nMR. BENNET\n\n“I hope.\n\nWHEN she returned.\n\nELIZABETH\n\nThe end.")]
+
+    _build_epub(path, [("ordinary.xhtml", '<p><img alt="M"/>Mary walked back.</p>')])
+    chapters, profile = extract_epub(epub.read_epub(str(path)))
+    assert profile == "gutenberg-clean-html-v3"
+    assert chapters == [("01_Section_1", "Mary walked back.")]
+
+
+def test_gutenberg_file_break_in_middle_of_chapter(tmp_path):
+    from ebooklib import epub
+    path = tmp_path / "parts.epub"
+    book = epub.EpubBook()
+    book.set_identifier("test")
+    book.set_title("Test")
+    book.set_language("en")
+    pages, links = [], []
+    for i in range(2):
+        name = f"novel-h-{i}.htm.xhtml"
+        page = epub.EpubHtml(title="Part", file_name=name)
+        body = "<p>Unanchored introduction.</p>" if i == 0 else "<p>End of chapter two.</p>"
+        for j in (1, 2):
+            n = 2 * i + j
+            anchor = f"pgepubid{n}"
+            body += f'<h2 id="{anchor}">Chapter {n}</h2><p>Paragraph {n}.</p>'
+            links.append(epub.Link(f"{name}#{anchor}", f"Chapter {n}", anchor))
+        page.content = body
+        book.add_item(page)
+        pages.append(page)
+    book.add_item(epub.EpubNcx())
+    book.add_item(epub.EpubNav())
+    book.spine = pages
+    book.toc = links
+    epub.write_epub(str(path), book)
+    chapters = read_epub(path)
+    assert len(chapters) == 5
+    assert chapters[0][1] == "Unanchored introduction."
+    assert chapters[2][1] == "Chapter 2\n\nParagraph 2.\n\nEnd of chapter two."
+    assert chapters[3] == ("04_Chapter_3", "Chapter 3\n\nParagraph 3.")

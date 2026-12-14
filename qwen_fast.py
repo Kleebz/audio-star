@@ -6,7 +6,7 @@ This adapter uses the pinned 0.5.4 generation API from requirements-qwen-fast.
 """
 from __future__ import annotations
 
-from qwen_staged import SpeechTokens
+from qwen_staged import ContextExhausted, SpeechTokens
 
 CONTEXT = 1024
 
@@ -17,7 +17,7 @@ def combine_codes(codes, reference, prefix: int) -> SpeechTokens:
     # fast_generate also returns when its static cache fills. A truncated
     # utterance must never become a reusable checkpoint.
     if prefix + len(codes) >= CONTEXT:
-        raise ValueError("Faster-Qwen context exhausted before end of speech")
+        raise ContextExhausted("Faster-Qwen context exhausted before end of speech")
     import torch
 
     combined = torch.cat([reference.to(codes.device), codes])
@@ -32,6 +32,7 @@ class GraphTalker:
         from faster_qwen3_tts.talker_graph import TalkerGraph
 
         self.prompt = engine.reference_prompt
+        self.full_text = engine.text_mode == "full"
         self.language = engine.language
         base = engine.model
         config = base.model.config.talker_config
@@ -50,10 +51,12 @@ class GraphTalker:
         with torch.inference_mode():
             _, talker, cfg, embed, mask, tail, pad, ref = self.fast._prepare_generation(
                 text=text, language=self.language, voice_clone_prompt=self.prompt,
-                non_streaming_mode=False, append_silence=False)
+                non_streaming_mode=self.full_text, append_silence=False)
             prefix = embed.shape[1]
             if prefix >= CONTEXT - 2:
-                raise ValueError("Faster-Qwen reference exceeds available context")
+                if self.full_text and ref is not None and len(ref) < CONTEXT - 2:
+                    raise ContextExhausted("Faster-Qwen prompt exceeds available context")
+                raise ValueError("Faster-Qwen reference exceeds available context. Use a shorter reference.")
             codes, _ = fast_generate(
                 talker=talker, talker_input_embeds=embed, attention_mask=mask,
                 trailing_text_hiddens=tail, tts_pad_embed=pad, config=cfg,

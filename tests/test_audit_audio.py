@@ -204,3 +204,43 @@ def test_model_error_mid_generation_reuses_completed_checkpoints(tmp_path, monke
     assert json.loads(out.read_text())["summary"]["pass"] == 2
     assert audit_audio.main(args + ["--cuda-worker"]) == 0
     assert len(calls) == 3
+
+
+def test_listening_cues_are_advisory_and_survive_cached_transcripts(tmp_path, monkeypatch):
+    import numpy as np
+    import audit_audio
+
+    # Four ordinary levels, a whisper and a loud outlier. Ignore boundary
+    # padding and a normal short pause, retain a long gap inside speech.
+    tone = np.sin(2 * np.pi * 220 * np.arange(32000) / 16000).astype(np.float32)
+    other = np.sin(2 * np.pi * 750 * np.arange(32000) / 16000).astype(np.float32)
+    normal = np.concatenate([tone, np.zeros(16000), other])
+    gap = np.concatenate([np.zeros(48000), tone, np.zeros(56000), other, np.zeros(48000)])
+    clips = [normal * level for level in (.1, .12, .09, .01, .6)] + [gap * .1]
+    entries = []
+    for i, audio in enumerate(clips):
+        path = tmp_path / f"{i}.wav"
+        path.write_bytes(bytes([i]))
+        entries.append(dict(audio=str(path), expected="A sentence.", chapter="One", segment=i + 1,
+                            start_seconds=15 * i, duration_seconds=len(audio) / 16000))
+    monkeypatch.setattr(audit_audio, "load_audio", lambda path: clips[int(path.stem)])
+    first = audit(entries, lambda _: "A sentence.", cache=tmp_path, check_audio=True)
+    resumed = audit(entries, lambda _: sys.exit("expected cached transcript"), cache=tmp_path, check_audio=True)
+    assert resumed["restored"] == len(entries)
+    assert first["summary"] == {"pass": 6, "minor": 0, "review": 0}
+    warnings = first["listening_warnings"]
+    assert warnings == resumed["listening_warnings"]
+    assert [item["type"] for item in warnings] == ["level_outlier", "level_outlier", "long_silence"]
+    assert warnings[0]["difference_db"] == -20 and warnings[0]["segment"] == 4
+    assert warnings[1]["difference_db"] > 15
+    assert warnings[2] == dict(chapter="One", segment=6, type="long_silence",
+                               start_seconds=80., duration_seconds=3.5)
+
+
+def test_listening_checks_skip_short_and_chapter_length_clips():
+    import numpy as np
+    from audit_audio import listening_metrics, listening_warnings
+    assert listening_metrics(np.zeros(16000)) == (None, [])
+    assert listening_metrics(np.zeros(91 * 16000)) == (None, [])
+    assert listening_metrics(np.zeros(4 * 16000)) == (None, [(0., 4.)])
+    assert listening_warnings([({}, -12., []), ({}, -35., [])]) == []

@@ -120,7 +120,7 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
     status = cache_status(jobs, root, rate, old)
     if args.cached_only and status["completed_chapters"] < len(jobs):
         raise ValueError("cached-only export needs complete chapters. Rerun with --keep-cache to restore audio.")
-    count = max(1, sum(len(job.chunks) for job in jobs))
+    count = max(1, sum(status[key] for key in ("audio_segments", "token_only_segments", "missing_segments")))
     new = status["missing_segments"] / count
     decode = new + status["token_only_segments"] / count
     words = sum(len(body.split()) for _, body in chapters)
@@ -133,6 +133,8 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
     print(f"  Segments: {status['audio_segments']} audio, {status['token_only_segments']} token-only, "
           f"{status['missing_segments']} need synthesis")
     if staged and settings.get("precision") == "float32":
+        if args.fast:
+            print(f"  Faster-Qwen text mode: {settings['text_mode']}")
         # Local matched 1080 Ti timings, token generation + waveform decode.
         small = args.qwen_size == "0.6b"
         factor = (1.60 if small else 1.27) if args.fast else .58

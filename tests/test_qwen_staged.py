@@ -365,3 +365,159 @@ def test_qwen_profile_cache_isolation(tmp_path, monkeypatch, capsys):
     assert not (tmp_path / "work").exists()
     with pytest.raises(SystemExit):
         status("--fast", "--reuse-cpu-cache")
+
+
+def test_context_retry_is_resumable_without_renumbering_siblings(tmp_path):
+    # Use a fresh job after interruption, just as a new CLI process would.
+    first = "A quiet morning. " * 15
+    second = "The day wore on. " * 14
+    original = first.strip() + "\n\n" + second.strip()
+
+    def make_job():
+        return job(tmp_path, 1, ["Before", original, "After"])
+
+    chapter = make_job()
+    before, parent, after = [p for p, _ in chapter.waves()]
+    staged.save_tokens(after.with_suffix(".npz"), tokens(3))
+    calls = []
+
+    def generate(text):
+        calls.append(text)
+        if text == original:
+            raise staged.ContextExhausted("out of positions")
+        if text == second.strip() and calls.count(text) == 1:
+            raise KeyboardInterrupt
+        return tokens()
+
+    talker = lambda: SimpleNamespace(tokens=generate)
+    decoder = lambda: SimpleNamespace(decode=lambda saved: AUDIO)
+    with pytest.raises(KeyboardInterrupt):
+        staged.prepare_audio([chapter], RATE, talker, decoder)
+    assert calls == ["Before", original, first.strip(), second.strip()]
+    assert not parent.with_suffix(".npz").exists()
+    chapter = make_job()
+    assert [wav for wav, _ in chapter.waves()][::3] == [before, after]
+    status = staged.cache_status([chapter], tmp_path, RATE)
+    assert status["token_only_segments"] == 3 and status["missing_segments"] == 1
+    staged.prepare_audio([chapter], RATE, talker, decoder)
+    assert calls == ["Before", original, first.strip(), second.strip(), second.strip()]
+    assert all(valid_wav(p, RATE) for p, _ in chapter.waves())
+    assert not parent.exists()
+
+
+def test_nested_split_and_short_context_failure(tmp_path):
+    text = " ".join(["word"] * 95)
+    chapter = job(tmp_path, 1, [text])
+
+    def generate(part):
+        if len(part) > 100:
+            raise staged.ContextExhausted("too long")
+        return tokens()
+
+    staged.prepare_audio([chapter], RATE, lambda: SimpleNamespace(tokens=generate),
+                         lambda: SimpleNamespace(decode=lambda t: AUDIO))
+    assert " ".join(c.text for _, c in chapter.waves()) == text
+    assert all(len(c.text) <= 100 and valid_wav(w, RATE) for w, c in chapter.waves())
+    assert chapter.waves()[-1][1].pause == .1
+
+    def always_fail(text):
+        raise staged.ContextExhausted("too long")
+
+    with pytest.raises(staged.ContextExhausted, match="shorter voice reference"):
+        staged.prepare_audio([job(tmp_path, 2, ["Hi"])], RATE,
+                             lambda: SimpleNamespace(tokens=always_fail), object)
+    assert not (tmp_path / "segments_0002").exists()
+
+
+def test_split_sync_audit_compaction_and_decode_only_rebuild(tmp_path, monkeypatch):
+    import qwen_fast
+    from narration import chapter_audit_entries
+    ref = tmp_path / "voice.wav"
+    save_wav(ref)
+    ref.with_suffix(".txt").write_text("Reference.")
+    source = tmp_path / "story.txt"
+    part1 = ("The air felt warmer. " * 12).strip()
+    part2 = ("The lake grew dark. " * 13).strip()
+    source.write_text(part1 + "\n\n" + part2)
+    rules = tmp_path / "pronounce.json"
+    rules.write_text(json.dumps({"lake": "laik"}))
+    out, cache = tmp_path / "out", tmp_path / "cache"
+    args = ["audiobook.py", str(source), "--engine", "qwen", "--fast", "--qwen-reference", str(ref),
+            "--device", "cuda", "--qwen-decoder", "staged", "--qwen-dtype", "float32",
+            "--format", "wav", "--split", "--sync-text", "--continuous-context",
+            "--compact-cache", "--out", str(out), "--cache-dir", str(cache),
+            "--paragraph-pause", "0.3", "--pronunciations", str(rules)]
+    monkeypatch.setattr(audiobook, "version", lambda _: "fast")
+    monkeypatch.setattr(audiobook, "resolve_device", lambda *a: "cuda")
+    monkeypatch.setattr(audiobook, "qwen_precision", lambda *a: "float32")
+    monkeypatch.setattr(audiobook, "load_engine", lambda *a, **k: SimpleNamespace(text_mode=a[10]))
+    modes = []
+
+    def build_talker(engine):
+        modes.append(engine.text_mode)
+        def generate(text):
+            if len(text) > 320:
+                raise staged.ContextExhausted("long")
+            return tokens()
+        return SimpleNamespace(tokens=generate)
+    monkeypatch.setattr(qwen_fast, "GraphTalker", build_talker)
+    monkeypatch.setattr(audiobook, "QwenGpuDecoder", lambda *a: SimpleNamespace(decode=lambda t: AUDIO))
+    entries = []
+    def audit(*a, **kw):
+        result = chapter_audit_entries(*a, **kw)
+        entries.append(result)
+        return result
+    monkeypatch.setattr(audiobook, "chapter_audit_entries", audit)
+    monkeypatch.setattr(sys, "argv", args)
+    assert audiobook.main() == 0
+    assert modes == ["full"]
+    assert [e["expected"] for e in entries[0]] == [part1, part2.replace("lake", "laik")]
+    assert [e["start_seconds"] for e in entries[0]] == [0., .4]
+    sync = json.loads(next(out.rglob("*.sync.json")).read_text())
+    assert [s["text"] for s in sync["segments"]] == [part1, part2]
+    assert sync["segments"][1]["start_ms"] == 400
+    assert sync["segments"][1]["spoken_text"] == part2.replace("lake", "laik")
+    assert not list(cache.rglob("*.wav"))
+    assert len(list(cache.rglob("*.npz"))) == 2
+    monkeypatch.setattr(sys, "argv", args + ["--keep-cache"])
+    assert audiobook.main() == 0
+    assert modes == ["full"] and entries[0] == entries[1]
+    assert json.loads(next(out.rglob("*.sync.json")).read_text()) == sync
+
+
+@pytest.mark.parametrize("preview", [False, True])
+def test_faster_qwen_auto_resumes_only_matching_incremental_cache(tmp_path, monkeypatch, capsys, preview):
+    source = tmp_path / "story.txt"
+    source.write_text("This is a very short book.")
+    ref = tmp_path / "voice.wav"
+    save_wav(ref)
+    ref.with_suffix(".txt").write_text("Reference.")
+    monkeypatch.setattr(audiobook, "version", lambda _: "fast")
+    monkeypatch.setattr(audiobook, "resolve_device", lambda *a: "cuda")
+    monkeypatch.setattr(audiobook, "qwen_precision", lambda *a: "float32")
+    args = ["audiobook.py", str(source), "--cache-dir", str(tmp_path / "work"),
+            "--engine", "qwen", "--fast", "--qwen-reference", str(ref),
+            "--qwen-decoder", "staged", "--qwen-dtype", "float32", "--out", str(tmp_path / "out")]
+    if preview:
+        args += ["--preview", "4"]
+
+    def status(*options):
+        monkeypatch.setattr(sys, "argv", args + ["--cache-status", *options])
+        assert audiobook.main() == 0
+        return Path(capsys.readouterr().out.split("Cache: ")[-1].splitlines()[0])
+
+    full = status("--qwen-base-text-mode", "full")
+    old_args = ["--qwen-base-text-mode", "streaming"]
+    old = status(*old_args)
+    assert old != full and status() == full
+    def interrupt(*args, **kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(audiobook, "prepare_audio", interrupt)
+    monkeypatch.setattr(sys, "argv", args + old_args)
+    assert audiobook.main() == 130
+    assert status() == old
+    assert status("--qwen-base-text-mode", "full") == full and not full.exists()
+    assert status("--sentence-pause", "0.8") != old
+    monkeypatch.setattr(sys, "argv", args + ["--qwen-base-text-mode", "full"])
+    assert audiobook.main() == 130
+    assert status() == full and status(*old_args) == old

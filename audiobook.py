@@ -38,6 +38,7 @@ from engines import (DEFAULT_VOICES, KOKORO_VOICES, POCKET_VOICES, QWEN_SMALL_MO
 from narration import load_pronunciations, cache_key, narration_chunks, preview_excerpt, render_chapter, valid_wav, chapter_audit_entries
 from library_output import check_destination, read_metadata
 from preflight import lock_paths, preflight
+from chapter_regen import ChapterRetake, active_jobs
 from render_output import staged_exports, validate_audio, validate_companions
 from qwen_staged import compact_cache, ChapterJob, QwenGpuDecoder, cache_status, legacy_cpu_cache, prepare_audio, reuse_cpu_audio
 from sync_text import export_sync
@@ -120,10 +121,19 @@ def read_txt(path: Path, unwrap: bool = True) -> list[tuple[str, str]]:
 
 
 def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
+    from ebooklib import epub
+
+    chapters, _ = extract_epub(book if book is not None else epub.read_epub(str(path)))
+    return chapters
+
+
+def extract_epub(book):
+    """Return narration text and the matching checkpoint extraction version."""
     from ebooklib import epub, ITEM_DOCUMENT
     from bs4 import BeautifulSoup, NavigableString
 
-    book = book if book is not None else epub.read_epub(str(path))
+    version = "gutenberg-clean-html-v3"
+    illustrated = "illustrated-epub-v4"
     chapters = []
     def is_text_document(item):
         # Some EPUB generators incorrectly declare HTML spine resources as
@@ -170,8 +180,14 @@ def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
             seen.add(item_id)
     if not book.spine:
         items = [item for item in book.get_items() if is_text_document(item)]
+    previous_part = None
     for idx, item in enumerate(items):
         item_name = normalize_href(item.get_name())
+        # Ebookmaker splits large files between paragraphs even if the
+        # chapter continues. Require consecutive parts and real TOC anchors.
+        part = re.fullmatch(r"(.+)-(\d+)\.htm\.xhtml", item_name)
+        continuation = part and previous_part == (part[1], int(part[2]) - 1)
+        previous_part = None
         if item_name in skip_documents or isinstance(item, epub.EpubCoverHtml):
             continue
         soup = BeautifulSoup(item.get_content(), "html.parser")
@@ -187,6 +203,18 @@ def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
         for tag in list(body.select(".pagenum, [role='doc-pagebreak']")):
             if tag.parent is not None:
                 tag.decompose()
+        if (body.select_one("img.x-ebookmaker-wrapper") and body.select_one('a[title="back"]')
+                and body.get_text(strip=True) == "back"):
+            version = illustrated
+            continue
+        # In illustrated editions the first character can exist only as
+        # alt text. Preserve the original spacing after the image, including
+        # single-letter words. Never read generic illustration descriptions.
+        for image in body.select(".letra img[alt], .dropcap img[alt], img.dropcap[alt]"):
+            letter = image["alt"].strip()
+            if re.fullmatch(r"""[“‘"']?[^\W\d_]""", letter):
+                image.replace_with(NavigableString(letter))
+                version = illustrated
         for placeholder in list(body.find_all("span", id=lambda value: value and value.startswith("img_"))):
             if placeholder.get_text(strip=True).casefold() in ("[illustration]", "[image]"):
                 placeholder.decompose()
@@ -221,6 +249,13 @@ def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
             # unanchored introduction and never discard source text.
             parts = re.split("|".join(re.escape(marker) for _, marker, _ in markers), text)
             section_titles = [title] + [section_title for _, _, section_title in markers]
+            if part and markers[-1][0].startswith("pgepubid"):
+                previous_part = part[1], int(part[2])
+            if continuation and previous_part and chapters and parts[0].strip():
+                name, prior = chapters[-1]
+                chapters[-1] = name, prior + "\n\n" + parts[0].strip()
+                parts[0] = ""
+                version = illustrated
             for section_title, section_text in zip(section_titles, parts):
                 section_text = section_text.strip()
                 if section_text:
@@ -228,7 +263,7 @@ def read_epub(path: Path, book=None) -> list[tuple[str, str]]:
             continue
         if text:
             chapters.append((safe_name(f"{len(chapters)+1:02d}_{title}"), text))
-    return chapters
+    return chapters, version
 
 
 def safe_name(s: str) -> str:
@@ -409,6 +444,13 @@ def run(stack) -> int:
     ap.add_argument("--preview", nargs="?", const=120, type=int, metavar="WORDS",
                     help="render approximately N words, ending at a sentence boundary when possible (default 120)")
     ap.add_argument("--chapter", type=int, help="select a 1-based chapter, useful with --preview")
+    retake = ap.add_mutually_exclusive_group()
+    retake.add_argument("--regen-chapter", "--regenerate-chapter", type=int, metavar="N",
+                        help="audition a fresh take of chapter N without replacing the existing book")
+    retake.add_argument("--accept-chapter", type=int, metavar="N",
+                        help="rebuild the book with the latest completed preview of chapter N")
+    ap.add_argument("--chapter-pronunciations", type=Path, metavar="JSON",
+                    help="additional pronunciation rules for --regen-chapter only")
     ap.add_argument("--inspect", action="store_true", help="list chapters without loading a model")
     ap.add_argument("--paragraph-pause", type=float, default=.45, metavar="SECONDS")
     ap.add_argument("--sentence-pause", type=float, default=.15, metavar="SECONDS")
@@ -429,6 +471,16 @@ def run(stack) -> int:
     ap.add_argument("--readalong-language", default=None, help="BCP 47 language tag for the read-along EPUB (defaults to EPUB metadata or en)")
     args = ap.parse_args()
 
+    chapter_number = args.regen_chapter if args.regen_chapter is not None else args.accept_chapter
+    if args.chapter_pronunciations and args.regen_chapter is None:
+        ap.error("--chapter-pronunciations requires --regen-chapter")
+    if chapter_number is not None:
+        if (args.chapter is not None or args.preview is not None or args.inspect or args.cache_status
+                or args.cached_only or args.keep_cache is False):
+            ap.error("use chapter regeneration separately from --chapter, --preview, --inspect, "
+                     "--cache-status, --cached-only and --no-keep-cache")
+        if not args.sync_text and not args.readalong_epub:
+            ap.error("chapter regeneration requires a synchronized book and --sync-text")
     if args.preflight and (args.inspect or args.cache_status):
         ap.error("use --preflight separately from --inspect and --cache-status")
     if args.series_number and not re.fullmatch(r"\d+(?:\.\d+)?", args.series_number):
@@ -448,8 +500,8 @@ def run(stack) -> int:
             ap.error("--fast and --qwen-size 0.6b require staged Qwen with a reference voice")
         if args.reuse_cpu_cache:
             ap.error("Original CPU checkpoints require standard Qwen 1.7B")
-    if args.fast and (args.qwen_dtype != "float32" or args.qwen_base_text_mode != "streaming"):
-        ap.error("--fast requires --qwen-dtype float32 --qwen-base-text-mode streaming")
+    if args.fast and args.qwen_dtype != "float32":
+        ap.error("--fast requires --qwen-dtype float32")
     if args.reuse_cpu_cache and (args.engine != "qwen" or args.qwen_decoder != "staged"):
         ap.error("--reuse-cpu-cache requires --engine qwen --qwen-decoder staged")
     if args.engine != "fish" and any(value is not None for value in
@@ -497,11 +549,13 @@ def run(stack) -> int:
     if path.suffix.lower() == ".epub":
         from ebooklib import epub
         epub_book = epub.read_epub(str(path))
-        chapters = read_epub(path, epub_book)
+        chapters, extraction = extract_epub(epub_book)
     else:
         chapters = read_txt(path, unwrap=not args.no_unwrap)
     if not chapters:
         ap.error("no chapters found")
+    if chapter_number is not None and not 1 <= chapter_number <= len(chapters):
+        ap.error(f"chapter number must be between 1 and {len(chapters)}")
     if args.inspect:
         for i, (name, body) in enumerate(chapters, 1):
             print(f"{i:3}. {chapter_display_title(name)} ({len(body.split()):,} words)")
@@ -636,25 +690,28 @@ def run(stack) -> int:
 
     limit = args.chunk_chars or {"kokoro": 320, "pocket": 400, "qwen": 550, "vox": 550, "fish": 550}[args.engine]
     sample_rate = engine_sample_rate(args.engine)
-    book_name = safe_name(path.stem)
-    if args.preview is not None:
-        book_name += f"_preview_{args.chapter or 1}_{args.preview}_{args.engine}_{safe_name(Path(voice).stem if args.engine in ('vox', 'fish') else voice)}"
-        if args.engine in ("qwen", "vox", "fish"):
-            book_name += "_" + cache_key({"style": style, "precision": precision, "decoder": decoder, "reference": reference_hash, "transcript": reference_text, "text_mode": text_mode, "speed": args.speed, "chunk_chars": limit, "continuous_context": args.continuous_context, "fish_model": fish_model, "fish_seed": fish_seed})[:8]
-    elif args.chapter is not None:
-        book_name += f"_chapter_{args.chapter}"
-    if args.qwen_size == "0.6b":
-        book_name += "_06b"
-    if args.fast:
-        book_name += "_fast"
+
+    def render_name(mode):
+        book_name = safe_name(path.stem)
+        if args.preview is not None:
+            label = Path(voice).stem if args.engine in ("vox", "fish") else voice
+            book_name += f"_preview_{args.chapter or 1}_{args.preview}_{args.engine}_{safe_name(label)}"
+            if args.engine in ("qwen", "vox", "fish"):
+                book_name += "_" + cache_key({
+                    "style": style, "precision": precision, "decoder": decoder,
+                    "reference": reference_hash, "transcript": reference_text, "text_mode": mode,
+                    "speed": args.speed, "chunk_chars": limit, "continuous_context": args.continuous_context,
+                    "fish_model": fish_model, "fish_seed": fish_seed,
+                })[:8]
+        elif args.chapter is not None:
+            book_name += f"_chapter_{args.chapter}"
+        if args.qwen_size == "0.6b":
+            book_name += "_06b"
+        if args.fast:
+            book_name += "_fast"
+        return book_name
+
     out_dir = Path(args.out)
-    full_book = args.preview is None and args.chapter is None
-    folder = metadata.folder if args.library and full_book else None
-    relative = folder or (Path("previews") if args.library else Path())
-    destination = out_dir / relative
-    export_name = metadata.stem if folder else book_name
-    index_name = f"{export_name}.{args.format}{'.split' if args.split else ''}.sync.json"
-    report_dir = Path("reports") if args.library else Path()
     # Namespace cached audio by *all* synthesis-affecting settings and source.
     settings = {
         "cache_version": 3, "sample_rate": sample_rate, "source": hashlib.sha256(path.read_bytes()).hexdigest(),
@@ -665,7 +722,7 @@ def run(stack) -> int:
         "preview": args.preview, "chapter": args.chapter,
     }
     if epub_book is not None:
-        settings["epub_text_extraction"] = "gutenberg-clean-html-v3"
+        settings["epub_text_extraction"] = extraction
     if replacements:
         # Source-first chunking keeps pronunciation replacements paired to
         # their original text; don't reuse a pre-change pronunciation cache.
@@ -691,16 +748,41 @@ def run(stack) -> int:
         if Path(candidate).is_file():
             settings.setdefault("voice_files", {})[candidate] = hashlib.sha256(Path(candidate).read_bytes()).hexdigest()
     cache_root = args.cache_dir or out_dir
+    book_name = render_name(text_mode)
     chapters_dir = cache_root / f"_chapters_{book_name}" / cache_key(settings)
+    if args.fast and args.qwen_base_text_mode is None and not chapters_dir.exists():
+        # A bare launcher command used to select incremental text. Only
+        # resume an exact match. Explicit modes always select their own cache.
+        previous = {**settings, "text_mode": "streaming"}
+        previous_name = render_name("streaming")
+        previous_dir = cache_root / f"_chapters_{previous_name}" / cache_key(previous)
+        if (previous_dir / "settings.json").is_file():
+            try:
+                saved = json.loads((previous_dir / "settings.json").read_text(encoding="utf-8"))
+            except (ValueError, OSError) as exc:
+                ap.error(f"Cannot verify earlier Faster-Qwen cache: {exc}")
+            if saved == previous:
+                settings, book_name, chapters_dir = previous, previous_name, previous_dir
+                text_mode = "streaming"
+                print("Using existing Faster-Qwen streaming cache. Use --qwen-base-text-mode full for a new render.")
+    full_book = args.preview is None and args.chapter is None
+    folder = metadata.folder if args.library and full_book else None
+    relative = folder or (Path("previews") if args.library else Path())
+    destination = out_dir / relative
+    export_name = metadata.stem if folder else book_name
+    index_name = f"{export_name}.{args.format}{'.split' if args.split else ''}.sync.json"
+    report_dir = Path("reports") if args.library else Path()
     if chapters_dir.is_symlink() or chapters_dir.parent.is_symlink():
         ap.error("choose a cache root without symlinks inside the book cache")
     if out_dir.resolve().is_relative_to(chapters_dir.resolve()):
         ap.error("the output directory must be outside the matching render cache")
+    preserve_lines = args.no_unwrap and path.suffix.lower() == ".txt"
     jobs = [ChapterJob(chapters_dir / f"{i:04d}_{safe_name(name)}.wav",
                        chapters_dir / f"segments_{i:04d}",
                        narration_chunks(body, replacements, limit, args.paragraph_pause, args.sentence_pause,
-                                        preserve_lines=args.no_unwrap and path.suffix.lower() == ".txt",
-                                        continuous_context=args.continuous_context))
+                                        preserve_lines=preserve_lines, continuous_context=args.continuous_context),
+                       paragraph_pause=args.paragraph_pause, sentence_pause=args.sentence_pause,
+                       replacements=replacements, preserve_lines=preserve_lines)
             for i, (name, body) in enumerate(chapters, 1)]
     old_cache = None
     if args.reuse_cpu_cache:
@@ -709,6 +791,10 @@ def run(stack) -> int:
         except ValueError as exc:
             ap.error(str(exc))
     if args.cache_status:
+        try:
+            active_jobs(chapters_dir, jobs, chapters, settings)
+        except (KeyError, TypeError, ValueError, OSError) as exc:
+            ap.error(f"Invalid chapter selection: {exc}")
         status = cache_status(jobs, chapters_dir, sample_rate, old_cache)
         print(f"Cache: {chapters_dir}")
         if old_cache:
@@ -721,19 +807,60 @@ def run(stack) -> int:
         return 0
     track_names = [f"{index:04d}_{safe_name(name)}.{args.format}" for index, (name, _) in enumerate(chapters, 1)]
     audio_names = set(track_names) if args.split else {f"{export_name}.{args.format}"}
-    render_key = chapters_dir.name if folder and args.sync_text else None
+    if args.split and full_book and not folder:
+        audio_names = {f"{book_name}/{name}" for name in track_names}
+    render_key = chapters_dir.name if full_book and args.sync_text else None
+    book_cache = chapters_dir
+    verified_legacy = None
+    if chapter_number is not None:
+        preview_name = f"{book_name}_{chapters_dir.name[:8]}_chapter_{chapter_number}_retake"
+        preview_file = out_dir / "previews" / (preview_name + ".wav")
+        compact_previews = args.compact_cache and args.keep_cache is None and (book_cache / ".compact").is_file()
     resources = [chapters_dir, destination if folder else destination / export_name]
     if old_cache:
         resources.append(old_cache)
     try:
         lock_paths(stack, resources, check_only=args.preflight)
+        active = active_jobs(book_cache, jobs, chapters, settings)
+        if chapter_number is not None:
+            repair = ChapterRetake(book_cache, destination / index_name, chapter_number,
+                                   jobs, chapters, settings, active, audio_names)
+            if repair.legacy:
+                verified_legacy = repair.base
+            if args.accept_chapter:
+                active = repair.accept(jobs, preview_file)
+                previous_report = out_dir / report_dir / f"{book_name}.{args.engine}.{render_key[:8]}.audit.json"
+                if not args.audit and previous_report.is_file():
+                    raise ValueError("Use --audit to refresh the existing book's audit report.")
+                if (not args.split and args.format == "m4b"
+                        and (destination / f"{export_name}.readalong.epub").is_file()):
+                    args.readalong_epub = True
+                    args.readalong_language = args.readalong_language or metadata.language or "en"
+            else:
+                rules = (load_pronunciations(args.chapter_pronunciations)
+                         if args.chapter_pronunciations else active.get(str(chapter_number), {}).get("rules", {}))
+                jobs = [repair.preview(rules)]
+                chapters = [chapters[chapter_number - 1]]
+                chapters_dir = jobs[0].target.parent
+                # Preview the exact lossless chapter and keep its token and
+                # segment checkpoints isolated until the listener accepts.
+                args.format, args.split, args.keep_cache = "wav", True, True
+                args.sync_text = args.readalong_epub = False
+                full_book, folder = False, None
+                relative, destination = Path("previews"), preview_file.parent
+                export_name = book_name = preview_name
+                cover_data = None
+            old_cache = None
         if folder:
-            check_destination(out_dir, folder, index_name, settings["source"], audio_names, render_key)
+            check_destination(out_dir, folder, index_name, settings["source"], audio_names, render_key,
+                              verified_legacy=verified_legacy)
         preflight(args, chapters, metadata, settings, jobs, chapters_dir, old_cache, destination, path)
-    except (ValueError, OSError) as exc:
+    except (KeyError, TypeError, ValueError, OSError) as exc:
         ap.error(str(exc))
     if args.preflight:
         return 0
+    if args.regen_chapter:
+        repair.start()
     if old_cache:
         try:
             reused = reuse_cpu_audio(jobs, chapters_dir, old_cache, sample_rate)
@@ -752,10 +879,12 @@ def run(stack) -> int:
     if compact and is_new and old_cache is None:
         compact_marker.touch()
     compact = compact and compact_marker.exists()
-    (chapters_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    if chapter_number is None:
+        (chapters_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
+    work_dir = repair.job.target.parent if args.accept_chapter else chapters_dir
     cover_path = None
     if cover_data:
-        cover_path = chapters_dir / "cover.jpg"
+        cover_path = work_dir / "cover.jpg"
         cover_path.write_bytes(cover_data)
     epub_book = None
 
@@ -767,6 +896,8 @@ def run(stack) -> int:
     try:
         if decoder == "staged" and not args.cached_only:
             def make_talker():
+                if args.accept_chapter:
+                    raise ValueError("Cannot accept a chapter if other speech needs synthesis")
                 talker = load_engine("qwen", voice, lang, args.speed, device, style, precision, "cpu",
                                      str(args.qwen_reference) if args.qwen_reference else None,
                                      reference_text, text_mode, base_model=base_model)
@@ -778,8 +909,13 @@ def run(stack) -> int:
                           lambda: QwenGpuDecoder(settings["model"], precision, args.speed))
         for i, ((name, body), job) in enumerate(zip(chapters, jobs), 1):
             chunks, wav_path, segment_dir = job.chunks, job.target, job.segments
+            paths = None
+            if decoder == "staged":
+                waves = job.waves()
+                paths = [wav for wav, _ in waves]
+                chunks = [chunk for _, chunk in waves]
             print(f"[{i}/{len(chapters)}] {chapter_display_title(name)} ({len(chunks)} segments)", flush=True)
-            if decoder != "staged" and not valid_wav(wav_path, sample_rate) and engine is None:
+            if decoder != "staged" and not args.accept_chapter and not valid_wav(wav_path, sample_rate) and engine is None:
                 print(f"  Loading {args.engine} on {device}...", flush=True)
                 if args.engine == "qwen":
                     style_label = "(reference voice)" if args.qwen_reference else (style or "(model default)")
@@ -797,13 +933,13 @@ def run(stack) -> int:
             def progress(done, total, cached):
                 print(f"\r  {done}/{total} segments{' (cached)' if cached else '         '}", end="", flush=True)
             dur = render_chapter(engine, chunks, wav_path, segment_dir,
-                                 sample_rate, progress)
+                                 sample_rate, progress, paths=paths)
             print(f"\n  {dur/60:.1f} minutes of audio")
             wav_paths.append(wav_path)
             durations.append(dur)
             titles.append(chapter_display_title(name))
             if args.audit or args.sync_text:
-                entries = chapter_audit_entries(chunks, wav_path, segment_dir, sample_rate, titles[-1])
+                entries = chapter_audit_entries(chunks, wav_path, segment_dir, sample_rate, titles[-1], paths=paths)
                 timed_chapters.append(entries)
                 if args.audit:
                     audit_entries.extend(entries)
@@ -816,25 +952,34 @@ def run(stack) -> int:
             torch = sys.modules.get("torch")
             if torch is not None and torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            manifest = chapters_dir / "audit-manifest.json"
+            manifest = work_dir / "audit-manifest.json"
             manifest.write_text(json.dumps(audit_entries, ensure_ascii=False, indent=2), encoding="utf-8")
-            report_path = chapters_dir / f"{book_name}.{args.engine}.{cache_key(settings)[:8]}.audit.json"
+            report_path = work_dir / f"{book_name}.{args.engine}.{cache_key(settings)[:8]}.audit.json"
             command = [audit_python, str(Path(__file__).with_name("audit_audio.py").resolve()),
                        "--manifest", str(manifest), "--out", str(report_path),
-                       "--model", args.audit_model or "large-v3", "--cache", str(chapters_dir / "audit-cache"),
+                       "--model", args.audit_model or "large-v3", "--cache", str(book_cache / "audit-cache"),
                        "--device", args.audit_device or "auto"]
             if args.offline:
                 command.append("--offline")
             print("\nVerifying generated speech (local transcription, not pronunciation scoring)...", flush=True)
             subprocess.run(command, check=True)
-            audit_summary = json.loads(report_path.read_text(encoding="utf-8"))["summary"]
+            report = json.loads(report_path.read_text(encoding="utf-8"))
+            audit_summary = report["summary"]
+            warnings_to_hear = report.get("listening_warnings", [])
+            if warnings_to_hear:
+                print(f"Listening check: {len(warnings_to_hear)} possible volume or silence issues. "
+                      f"See listening_warnings in {report_path.name}.")
+                for cue in warnings_to_hear[:5]:
+                    detail = (f"{cue['difference_db']:+.1f} dB from typical level" if cue["type"] == "level_outlier"
+                              else f"{cue['duration_seconds']:.1f}s quiet")
+                    print(f"  {cue['chapter']} at {cue['start_seconds']:.1f}s — {detail}")
             if audit_summary["review"]:
                 needs_review = True
                 print(f"Warning: {audit_summary['review']} segment(s) have possible text discrepancies or repeated audio. "
                       f"The audio will be kept; review the timestamps in {report_path.name}.", file=sys.stderr, flush=True)
 
         print(f"\nEncoding {args.format} output...")
-        with staged_exports(out_dir, folder) as scratch:
+        with ExitStack() as publication, staged_exports(out_dir, folder) as scratch:
             stage = scratch / relative
             stage.mkdir(parents=True, exist_ok=True)
             if args.audit:
@@ -846,7 +991,9 @@ def run(stack) -> int:
                 split_dir.mkdir(parents=True, exist_ok=True)
                 for index, (name, wav_path) in enumerate(zip((n for n, _ in chapters), wav_paths), 1):
                     out_path = split_dir / (track_names[index - 1] if full_book else f"{book_name}.{args.format}")
-                    if args.format == "wav":
+                    if args.accept_chapter and index != args.accept_chapter:
+                        shutil.copyfile(out_dir / out_path.relative_to(scratch), out_path)
+                    elif args.format == "wav":
                         shutil.copyfile(wav_path, out_path)
                     else:
                         codec = "libmp3lame" if args.format == "mp3" else "aac"
@@ -861,7 +1008,7 @@ def run(stack) -> int:
                     print(f"  -> {out_path.name}")
             else:
                 out_path = stage / f"{export_name}.{args.format}"
-                concat_chapters(wav_paths, titles, durations, args.format, out_path, chapters_dir,
+                concat_chapters(wav_paths, titles, durations, args.format, out_path, work_dir,
                                 args.bitrate, book_title, book_author, cover_path)
                 encoded_paths.append(out_path)
                 print(f"  -> {out_path.name}")
@@ -876,6 +1023,8 @@ def run(stack) -> int:
                 source_info = {"filename": path.name, "sha256": settings["source"]}
                 if render_key:
                     source_info["render_key"] = render_key
+                if active:
+                    source_info["chapter_takes"] = {n: take["id"] for n, take in active.items()}
                 export_sync(index_path, encoded_paths, titles, [body for _, body in chapters],
                             durations, timed_chapters, split=args.split, fmt=args.format,
                             title=book_title, author=book_author,
@@ -889,7 +1038,22 @@ def run(stack) -> int:
                 validate_companions(index_path, encoded_paths, durations, readalong)
             if folder:
                 metadata.write_companions(stage, path, settings["source"], cover_data)
-                check_destination(out_dir, folder, index_name, settings["source"], audio_names, render_key)
+                check_destination(out_dir, folder, index_name, settings["source"], audio_names, render_key,
+                                  verified_legacy=verified_legacy)
+            if args.accept_chapter:
+                publication.enter_context(repair.activate(active))
+        if args.regen_chapter:
+            repair.ready(preview_file, compactable=compact_previews and not needs_review)
+            if compact_previews:
+                try:
+                    repair.compact_previous()
+                except (OSError, ValueError, KeyError, TypeError) as exc:
+                    print(f"Preview ready. Previous take cleanup skipped: {exc}", file=sys.stderr)
+            print(f"Listen to chapter {chapter_number}: {preview_file.resolve()}")
+            print(f"To publish it, replace --regen-chapter {chapter_number} with --accept-chapter {chapter_number} "
+                  "and omit --chapter-pronunciations.")
+        elif args.accept_chapter:
+            print(f"Accepted chapter {chapter_number} and rebuilt the book.")
     except KeyboardInterrupt:
         print(f"\nInterrupted. Completed checkpoints saved in {chapters_dir}", file=sys.stderr)
         return 130
@@ -906,10 +1070,10 @@ def run(stack) -> int:
         try:
             freed = compact_cache(jobs, sample_rate)
             print(f"Compacted cache, freed {freed / 1024**2:.1f} MiB. Retained tokens: {chapters_dir}")
-            print("To rebuild lossless WAVs, repeat this command with --keep-cache.")
+            print("To rebuild lossless WAVs, run the original book command with --keep-cache.")
         except OSError as exc:
             print(f"Export succeeded. Cache cleanup incomplete: {exc}", file=sys.stderr)
-    elif needs_review or args.keep_cache or args.cached_only or (args.compact_cache and args.keep_cache is None):
+    elif needs_review or args.keep_cache or args.cached_only or args.accept_chapter or (args.compact_cache and args.keep_cache is None):
         print(f"Saved reusable chapter audio: {chapters_dir}")
     else:
         try:

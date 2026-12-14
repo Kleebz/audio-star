@@ -1,8 +1,8 @@
 # Audio-Star full-book implementation plan
 
-**Decision, December 13, 2026** — Use Faster-Qwen 1.7B at natural pace
-and 64 kbps AAC for new books. The listener accepted the delivery and
-speed tradeoff. Leave pronunciation handling unchanged. See
+**Decision, December 13, 2026** — Use Faster-Qwen 1.7B with full text per
+segment, natural pace and 64 kbps AAC for new books. Keep automatic
+pronunciation hints off after the [pronunciation trial](#10-pronunciation-trial). See
 [BENCHMARKS.md](BENCHMARKS.md) for timings and listening feedback.
 For earlier standard Qwen renders, use `--no-fast`.
 
@@ -249,15 +249,155 @@ redundant lossless intermediates. Recovery reproduced byte-identical audio and t
 - [x] Test publication, import, cache reuse, collision protection and locks.
 - [x] The first organized book imported successfully into Audiobookshelf.
 
+## 10. Pronunciation trial
+
+Prioritize understanding a sentence on first listen without requiring the
+listener to find and respell words book by book. Keep the trial separate
+from production renders, checkpoints and the launcher defaults.
+
+1. **Try full-text conditioning first.** Compare Faster-Qwen 1.7B Base
+   with the full passage supplied up front against VoxCPM2 using
+   [the same short story](samples/pronunciation.txt). Listen once without
+   text, then check the names, places and both readings of *read* and
+   *wind*. Record where the listener lost the meaning or immersion.
+   This pair compares engines. It cannot isolate the effect of changing
+   Qwen's text mode. Check incremental versus full on the same difficult
+   sentence before adopting a different default.
+2. **Consider automatic pronunciation hints next.** If recurring problems
+   remain, identify repeated names, places and context-dependent words
+   before synthesis. Trial high-confidence spoken forms on complete
+   sentences. Skip uncertain substitutions, check for unnatural pauses,
+   preserve the original text in sync files and include changes in cache
+   identity. Avoid requiring a hand-written dictionary for each book.
+3. **Defer phoneme verification and selective regeneration.** Only revisit
+   if simpler measures fall short. Measure false alarms on listener-rated
+   audio before considering any automatic replacement. Whisper returned
+   all 75 occurrences of Munich in the first book despite concerns about
+   its pronunciation.
+
+### First listening pair
+
+Open `out/pronunciation/index.html` locally. The two WAVs use the American
+literary reference and transcript, seed 342, natural pacing, identical
+text without respellings and matching loudness (−24.6 LUFS).
+
+- Faster-Qwen 1.7B FP32, 19.05 seconds. The isolated trial set
+  `non_streaming_mode=True` during prompt preparation. Full mode used
+  394 initial positions and incremental mode used 264. Both had only
+  padding left to feed during generation. This short passage already
+  fit the incremental prompt, so full mode changed text placement
+  without providing additional words. At the time of this trial the
+  launcher required incremental mode for `--fast`.
+- VoxCPM2 FP16, 22.78 seconds. Use the continuation prompt, 10 steps,
+  guidance 1.6 and the standard cache. Lowered the pitch by 1.15
+  semitones after generation, preserving timing. Median pitch was
+  94.3 Hz compared with Qwen's 95.0 Hz.
+
+**Listener feedback** — The listener leans toward Faster-Qwen overall.
+Munich and other difficult words sounded better in this Faster-Qwen
+reading than in earlier narration. Vox still sounded better on *Genevese*.
+The WAVs and player are local test outputs.
+
+### Faster-Qwen pronunciation and memory trial
+
+Open `out/qwen-pronunciation/index.html` locally. The experiment varies two
+settings independently on the same train passage. Compare the default
+with 1 to hear the text mode change, then 1 with 1 + 2 to hear what the
+hints add in full mode. Use 2 versus the default to check hints alone.
+All four runs used separate processes, seed 342, the same narrator and
+transcript, FP32, GPU graphs and staged decode. Only the gain was adjusted
+after normal narration cleanup. The launcher and book caches are unchanged.
+
+The hint prototype detects capitalized words within sentences, looks up
+US and UK Misaki entries and uses a limited phonetic spelling conversion
+where the pronunciations agree after vowel normalization. It produced
+`Myoonik`, `Prahg` and `Edunburra`. The local dictionaries lacked
+*Genevese*, so the experiment also used one manually supplied pronunciation
+from [Dictionary.com](https://www.dictionary.com/browse/genevese), converted
+to `Jenuveez`. Neither hint run rewrote Jacques, Siobhán, read or wind.
+These spellings are experimental. Keep them out of the default workflow.
+
+| Faster-Qwen setting | Audio seconds | Context used of 1,024 | Peak GPU allocation in PyTorch (MiB) | Peak total GPU use (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Original incremental | 20.87 | 537 | 7,768 | 8,683 |
+| 1 · Full text | 19.05 | 644 | 7,840 | 8,785 |
+| 2 · Hints | 18.97 | 511 | 7,768 | 8,683 |
+| 1 + 2 · Both | 20.97 | 676 | 7,854 | 8,785 |
+
+All four clips measured −24.6 LUFS. The unadjusted WAV for 1 was
+byte-identical to the earlier Qwen take. Total GPU use includes other
+applications and was sampled every 200 ms on the GTX 1080 Ti. Each
+setting was tested once.
+
+**Listener feedback** — The hint made Munich sound much worse. Reject
+`Myoonik` and keep the original spelling. Whisper also transcribed Munich
+as *Majunik* in both hinted takes and as *Munich* in the other two.
+Dictionary agreement alone does not establish that Qwen will read a
+respelling correctly. Leave automatic hints off.
+
+The listener heard no pronunciation difference between the default and
+full text (1). Full text flowed slightly more naturally, with comfortable
+spacing between sentences. Internal quiet stretches of at least 200 ms
+below −46 dBFS (10 ms RMS frames) totaled 6.38 s in the default take and
+4.89 s in full mode. This accounts for 1.49 s of the 1.82 s difference
+in duration. The listener preferred full text for pacing. This passage
+showed no pronunciation benefit.
+
+**Long segment check.** The previous book's 547-character table of
+contents segment (section 2, segment 38) exhausted the full-text context.
+The prompt occupied 491 positions, leaving 533 for generation. The GPU
+still had 2,321 MiB free at the lowest reading. The renderer correctly
+rejected the incomplete output. No checkpoint or book was replaced.
+Retrying just that segment with the existing paragraph-aware splitter
+and a 320-character limit preserved the source text. Both pieces
+rendered successfully, using 839 and 640 positions respectively.
+
+### Shipped locally
+
+- [x] Default new Faster-Qwen jobs to full text. Exact earlier incremental
+  jobs resume automatically if no full cache matches. Explicit modes take
+  precedence. Standard Qwen keeps its previous launcher settings.
+- [x] Split only a passage that hits the context limit, starting at 320
+  characters for long text. Keep checkpoints for each piece in a nested
+  `.parts` directory and preserve neighboring checkpoint paths.
+- [x] Reproduce the failure on the GTX 1080 Ti using the original 547
+  characters in an isolated cache. The launcher retried the two pieces,
+  verified the M4B and compacted the cache. Rebuilding from tokens reused
+  both transcripts and reproduced identical M4B, JSON and WebVTT bytes.
+  The audit reported two minor differences and zero review flags.
+
+## 11. Listening quality
+
+- [x] Include advisory, chapter-relative `listening_warnings` for long
+  internal quiet periods and unusually high or low segment levels.
+  Preserve playback dynamics, transcript scores and cache policy.
+- [ ] Review warnings from the next books before adjusting thresholds.
+
+## 12. Illustrated EPUB import
+
+- [x] Recover initial letters in marked image drop caps, rejoin Gutenberg
+  chapters split across consecutive files and skip standalone image links
+  labeled “back”. Use a new extraction version only for affected EPUBs.
+- [x] Inspect all 61 chapter openings in the downloaded *Pride and Prejudice*
+  edition. The two front-matter sections put Chapter I at CLI chapter 3.
+  Preflight passed without starting a full render.
+
+## 13. Chapter repair
+
+- [x] Audition a new chapter with `--regen-chapter N`. Keep the published
+  copy intact and support optional chapter-specific pronunciation rules.
+- [x] Publish on `--accept-chapter N`, reuse the other chapters, refresh
+  audit and timing files and preserve the choice across cache compaction.
+- [x] Verify the two-chapter Faster-Qwen sample. A chapter 1 replacement
+  moved chapter 2 by 170 ms. Both transcripts were reused on acceptance.
+  Rebuilding from tokens reproduced the updated book byte for byte.
+
 ## Later candidates
 
-1. **Targeted repair.** Audition a replacement for one flagged passage.
-   Rebuild its chapter, rerun affected audit checks and refresh downstream
-   timestamps. Preserve the original until the replacement is accepted.
-2. **Listening quality.** Flag loudness outliers and unexpected silence for
-   review. Leave expressive dynamics intact.
-3. **Notifications.** Optionally report completion or failure on the desktop.
+1. **Passage repair.** Revisit smaller replacements if whole chapters
+   prove too costly and we can preserve natural transitions.
+2. **Notifications.** Optionally report completion or failure on the desktop.
 
 Defer multi-voice narration, player and AI assistant work, media-server
-automation and further model comparisons until several full books have been
+automation and broader model comparisons until several full books have been
 reviewed.

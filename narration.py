@@ -231,9 +231,10 @@ def segment_cache_path(cache: Path, index: int, chunk: Chunk) -> Path:
 
 
 def chapter_audit_entries(chunks: list[Chunk], target: Path, cache: Path,
-                          rate: int, title: str) -> list[dict]:
+                          rate: int, title: str, *, paths: list[Path] | None = None) -> list[dict]:
     """Describe the exact synthesized segments and their chapter-relative times."""
-    paths = [segment_cache_path(cache, index, chunk) for index, chunk in enumerate(chunks)]
+    if paths is None:
+        paths = [segment_cache_path(cache, index, chunk) for index, chunk in enumerate(chunks)]
     if not all(valid_wav(path, rate) for path in paths):
         # A completed cached chapter may outlive its individual segments.
         return [{"chapter": title, "segment": None, "start_seconds": 0,
@@ -253,7 +254,8 @@ def chapter_audit_entries(chunks: list[Chunk], target: Path, cache: Path,
 
 
 def render_chapter(engine, chunks: list[Chunk], target: Path, cache: Path,
-                   rate: int, on_progress=lambda done, total, cached: None) -> float:
+                   rate: int, on_progress=lambda done, total, cached: None,
+                   *, paths: list[Path] | None = None) -> float:
     """Resume individual chunks and stream them into a chapter WAV."""
     if not chunks:
         raise ValueError("chapter contains no speakable text")
@@ -264,7 +266,7 @@ def render_chapter(engine, chunks: list[Chunk], target: Path, cache: Path,
     frames = 0
     with sf.SoundFile(tmp, "w", samplerate=rate, channels=1, subtype="PCM_16") as output:
         for index, chunk in enumerate(chunks):
-            path = segment_cache_path(cache, index, chunk)
+            path = paths[index] if paths is not None else segment_cache_path(cache, index, chunk)
             cached = valid_wav(path, rate)
             if not cached:
                 audio = clean_audio(engine.synthesize(chunk.text), rate)

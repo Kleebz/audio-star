@@ -15,7 +15,7 @@ Run from the repository root (quote paths containing whitespace):
 
 The launcher uses Faster-Qwen with Qwen3-TTS 1.7B Base, FP32 CUDA
 speech-token generation followed by a separate FP32 CUDA waveform-decode pass
-(one model in VRAM at a time), incremental text conditioning, natural speed,
+(one model in VRAM at a time), full text per segment, natural speed,
 paragraph-aware chunks, local text audit, chaptered M4B (64 kbps AAC), and
 synchronized text. It uses `.venv-qwen-fast/bin/python` and the bundled original
 synthetic narrator `voices/american-literary.wav` plus its `.txt` transcript.
@@ -38,6 +38,12 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 
 # Audition a complete sentence-bounded passage in a chosen chapter.
 ./render_book.sh "book.epub" --chapter 3 --preview 150
+
+# Regenerate one whole chapter of a finished local book. Listen in out/previews/.
+./render_book.sh "book.epub" --regen-chapter 3
+
+# Only after the listener approves the latest preview, rebuild the local book.
+./render_book.sh "book.epub" --accept-chapter 3
 
 # Resume a book started with standard Qwen before the default changed.
 ./render_book.sh "book.epub" --no-fast
@@ -91,6 +97,12 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
 - Automatic preflight flags suspect chapters and checks disk space and
   conflicting jobs. Confirm the source before overriding a language mismatch
   with `--lang`. Estimates are approximate.
+- Chapter replacement needs the original input, matching cache, sync JSON and
+  local audio. Repeat the original runtime, output and bitrate options for
+  both steps. Use `--inspect` for numbering. For chapter-specific rules,
+  add `--chapter-pronunciations fixes.json` only to `--regen-chapter`.
+  Repeat an interrupted preview to resume it or a finished one for a new
+  take. Accept one chapter at a time. See [chapter repair](README.md#replace-a-chapter).
 - The synchronized JSON is the future AI-assistant integration format.
   It contains original text and narration-segment timestamps, not word-level
   alignment. Keep it with the corresponding audio file.
@@ -107,6 +119,12 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
   `.venv-qwen`. Keep the same runtime and size on resume. `--reuse-cpu-cache`
   and `--qwen-decoder cpu` automatically select standard Qwen. Bitrate changes
   reuse synthesis checkpoints. See [BENCHMARKS.md](BENCHMARKS.md).
+- New Faster-Qwen runs use full text. An exact earlier incremental cache
+  resumes automatically unless a matching full cache exists. Use
+  `--qwen-base-text-mode streaming` to select the earlier mode explicitly
+  or `--qwen-base-text-mode full` to force full text. For an older standard
+  full-text job include `--no-fast`. Context exhaustion splits only the
+  affected passage. Retain nested `.parts` folders when resuming.
 - For a book started under the previous CPU-decoder default, add
   `--reuse-cpu-cache` to the original command to import matching complete WAVs
   without changing the old cache. Add `--cache-status` first to check reuse
@@ -116,6 +134,8 @@ On the existing GTX 1080 Ti setup, everything is already configured locally.
   omissions and repetitions, including nearly identical replayed audio.
   Review flagged passages by listening. It cannot judge acting or reliably
   score pronunciation. `--no-audit` is available when explicitly wanted.
+  Check `listening_warnings` in the audit JSON for chapter-relative times
+  of long silences and unusual levels. These are advisory only.
 - A full novel can take many hours on the GTX 1080 Ti. Do not start a lengthy
   render when the user only wants a command or preview. Prefer natural pacing
   over speed adjustments and use the established narrator unless asked otherwise.

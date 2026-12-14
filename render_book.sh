@@ -8,7 +8,6 @@ root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 runtime=auto
 decoder=staged
 precision=float32
-conditioning=streaming
 migrate=false
 options=("$@")
 for i in "${!options[@]}"; do
@@ -21,11 +20,10 @@ for i in "${!options[@]}"; do
     --reuse-cpu-cache) migrate=true ;;
     --qwen-decoder|--qwen-decoder=*) decoder=$value ;;
     --qwen-dtype|--qwen-dtype=*) precision=$value ;;
-    --qwen-base-text-mode|--qwen-base-text-mode=*) conditioning=$value ;;
   esac
 done
 if [[ "$runtime" == auto ]]; then
-  if [[ "$migrate" == false && "$decoder" == staged && "$precision" == float32 && "$conditioning" == streaming ]]; then
+  if [[ "$migrate" == false && "$decoder" == staged && "$precision" == float32 ]]; then
     runtime=--fast
   else
     runtime=--no-fast
@@ -33,7 +31,12 @@ if [[ "$runtime" == auto ]]; then
   set -- "$runtime" "$@"
 fi
 environment=.venv-qwen
-if [[ "$runtime" == --fast ]]; then environment=.venv-qwen-fast; fi
+if [[ "$runtime" == --fast ]]; then
+  environment=.venv-qwen-fast
+else
+  # Preserve the profile used by earlier standard and CPU-decoder renders.
+  set -- --qwen-base-text-mode streaming "$@"
+fi
 python="${AUDIOSTAR_QWEN_PYTHON:-$root/$environment/bin/python}"
 narrator="${AUDIOSTAR_NARRATOR:-$root/voices/american-literary.wav}"
 if [[ ! -x "$python" ]]; then
@@ -43,6 +46,6 @@ fi
 exec "$python" "$root/audiobook.py" \
   --engine qwen --qwen-reference "$narrator" \
   --device cuda --qwen-dtype float32 --qwen-decoder staged \
-  --qwen-base-text-mode streaming --continuous-context \
+  --continuous-context \
   --library --format m4b --bitrate 64 --audit --sync-text --compact-cache --offline \
   --out "$root/out" --cache-dir "$root/.cache/audio-star-renders" "$@"

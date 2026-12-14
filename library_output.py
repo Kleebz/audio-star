@@ -123,7 +123,7 @@ def read_metadata(book, title, author, series=None, number=None):
 
 
 def check_destination(root: Path, folder: Path, index_name: str, source_hash: str,
-                      audio_names: set[str], render_key: str | None = None):
+                      audio_names: set[str], render_key: str | None = None, *, verified_legacy=None):
     """Only update a known edition with the same source and track layout."""
     target = root
     for part in folder.parts:
@@ -136,7 +136,10 @@ def check_destination(root: Path, folder: Path, index_name: str, source_hash: st
         return
     try:
         previous = json.loads((target / index_name).read_text(encoding="utf-8"))
-        same = (render_key is not None and previous["source"].get("render_key") == render_key and
+        key = previous["source"].get("render_key")
+        matches = key == render_key or (key is None and verified_legacy is not None
+                                        and digest(target / index_name) == verified_legacy)
+        same = (render_key is not None and matches and
                 previous["source"]["sha256"] == source_hash and
                 {a["href"] for a in previous["audio"]} == audio_names)
     except (OSError, KeyError, TypeError, ValueError, AttributeError):

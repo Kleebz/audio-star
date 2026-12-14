@@ -21,6 +21,7 @@ from difflib import SequenceMatcher
 from math import gcd
 from pathlib import Path
 from importlib.metadata import version
+from statistics import median
 
 
 _SPELLINGS = {"honour": "honor", "honours": "honors", "colour": "color",
@@ -106,6 +107,43 @@ def repeated_audio(audio) -> dict | None:
     return None
 
 
+def listening_metrics(audio):
+    """Screen 16 kHz segments for long internal pauses and atypical speech level."""
+    import numpy as np
+
+    if not 3 * 16000 <= len(audio) <= 90 * 16000:
+        return None, []
+    # Compare relatively strong 100 ms windows so pauses don't drag down
+    # a clip's level. This is an RMS screening measure, not integrated LUFS.
+    frames = audio[:len(audio) // 1600 * 1600].reshape(-1, 1600)
+    power = np.mean(frames ** 2, axis=1)
+    db = 10 * np.log10(np.maximum(power, 1e-12))
+    quiet = db < -55
+    edges = np.flatnonzero(np.diff(np.r_[False, quiet, False]))
+    pauses = [(int(a) / 10, int(b - a) / 10) for a, b in edges.reshape(-1, 2)
+              if a > 0 and b < len(db) and b - a >= 30]
+    if quiet.all():
+        return None, [(0., len(audio) / 16000)]
+    return float(np.percentile(db, 90)), pauses
+
+
+def listening_warnings(measurements):
+    """Return chapter-relative listening cues without changing transcript scores."""
+    levels = [level for _, level, _ in measurements if level is not None]
+    typical = median(levels) if len(levels) >= 5 else None
+    warnings = []
+    for entry, level, pauses in measurements:
+        location = {"chapter": entry.get("chapter"), "segment": entry.get("segment")}
+        start = entry.get("start_seconds", 0)
+        if typical is not None and level is not None and abs(level - typical) >= 10:
+            warnings.append({**location, "type": "level_outlier", "start_seconds": start,
+                             "difference_db": round(level - typical, 1)})
+        for offset, duration in pauses:
+            warnings.append({**location, "type": "long_silence", "start_seconds": round(start + offset, 3),
+                             "duration_seconds": duration})
+    return warnings
+
+
 def checkpoint(path: Path, cache: Path | None, model_key: str,
                device: str) -> tuple[Path | None, str | None, str]:
     """Reuse standard transcripts across devices, including original CPU v1."""
@@ -147,6 +185,7 @@ def audit(entries: list[dict], transcribe, on_progress=lambda done, total, statu
     if show_progress:
         print(f"  {restored}/{len(entries)} transcripts restored, {needed} remaining", flush=True)
     results = []
+    measurements = []
     new = 0
     elapsed = 0.
     for index, (entry, (target, heard, backend)) in enumerate(zip(entries, saved), 1):
@@ -166,7 +205,9 @@ def audit(entries: list[dict], transcribe, on_progress=lambda done, total, statu
         result = {**entry, "heard": heard, **compare_text(entry["expected"], heard),
                   "transcript_device": backend, "cached": cached}
         if check_audio and entry.get("duration_seconds", 0) <= 90:
-            repeat = repeated_audio(load_audio(path))
+            audio = load_audio(path)
+            repeat = repeated_audio(audio)
+            measurements.append((entry, *listening_metrics(audio)))
             if repeat:
                 result["possible_replay"] = repeat
                 result["status"] = "review"
@@ -182,7 +223,8 @@ def audit(entries: list[dict], transcribe, on_progress=lambda done, total, statu
                   end="", flush=True)
     counts = Counter(result["status"] for result in results)
     return {"summary": {status: counts[status] for status in ("pass", "minor", "review")},
-            "restored": restored, "transcribed": new, "segments": results,
+            "restored": restored, "transcribed": new,
+            "listening_warnings": listening_warnings(measurements), "segments": results,
             "limitations": "Speech recognition and replay detection can make mistakes. "
                            "Pronunciation and acting quality are not scored. "
                            "Review flags by listening. No audio is changed."}
