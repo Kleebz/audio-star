@@ -10,6 +10,45 @@ player.
 For a compact CLI cheat sheet and agent instructions, see [AGENTS.md](AGENTS.md).
 For planned full-book improvements, see [IMPLEMENTATION_PLAN.md](IMPLEMENTATION_PLAN.md).
 
+## Start on your computer
+
+Use Python 3.11 or 3.12. From a fresh checkout you can inspect hardware,
+the active environment and cached model files without downloading anything.
+
+```sh
+python3 audiobook.py --doctor
+```
+
+Choose a [hardware profile](docs/HARDWARE.md) and follow its
+[installation steps](#install). The Bash launcher and the Python CLI both
+accept profiles. For example, after installing Kokoro in `.venv`, try a
+short CPU render before starting a book.
+
+```sh
+python3 audiobook.py --profile kokoro-cpu --doctor
+python3 audiobook.py --profile kokoro-cpu --validate --no-offline
+python3 audiobook.py --profile kokoro-cpu "book.epub"
+```
+
+The first validation can download model files. For a pipeline check without
+weights, install `requirements-base.txt` in `.venv`, install FFmpeg and run
+`python3 audiobook.py --profile adapter-example --validate`. The sample
+uses a test tone. On Windows substitute `python` or `py -3.12` for `python3`.
+
+### Set up with a coding agent
+
+> Read AGENTS.md and docs/HARDWARE.md. Run the JSON doctor and inspect my
+> available hardware. Recommend a supported engine for local audiobook
+> quality. Keep any changes in a local profile and isolated environment.
+> Check with me before large downloads. If the model needs an adapter,
+> follow docs/ADDING_A_MODEL.md. Validate the bundled test book, then
+> provide a short listening sample and my exact render command. Report
+> the actual device, limitations and test results. Leave my books and
+> existing caches untouched.
+
+See [model integration](docs/ADDING_A_MODEL.md), [validation and evidence](docs/VALIDATION.md),
+[tuning](docs/OPTIMIZATION.md) and [troubleshooting](docs/TROUBLESHOOTING.md).
+
 ## Quality-first full-book workflow
 
 After installing the Qwen and audit environments below, use the quality-profile
@@ -526,10 +565,10 @@ implemented; transcription alone cannot reliably detect such errors.
 | Flag | Default | Description |
 |---|---|---|
 | `input` | — | TXT or EPUB file |
-| `--engine` | `kokoro` | `kokoro`, `pocket`, `qwen`, `vox`, or `fish` |
+| `--engine` | `kokoro` | `kokoro`, `pocket`, `qwen`, `vox`, `fish` or `adapter` |
 | `--voice` | engine default | Built-in voice, Kokoro blend or Vox/Fish reference WAV |
 | `--lang` | inferred | Kokoro language code; Pocket/Qwen default to English; Vox/Fish auto-detect |
-| `--device` | `auto` | `auto`, `cpu`, or `cuda` (Pocket CUDA experimental) |
+| `--device` | `auto` | `auto`, `cpu` or `cuda` for built-ins (Pocket CUDA experimental). Adapters define their own devices. |
 | `--style` | audiobook direction | Qwen preset, Vox or Fish: natural-language acting instruction |
 | `--qwen-dtype` | `auto` | Qwen: `auto`, `float32`, `float16`, `bfloat16` |
 | `--qwen-decoder` | `auto` (`staged` via launcher) | Qwen: `cpu`, simultaneous `cuda`, or separate `staged` GPU passes; auto offloads FP32 |
@@ -563,6 +602,10 @@ implemented; transcription alone cannot reliably detect such errors.
 | `--chapter-pronunciations FILE` | off | Pronunciation JSON for the replacement chapter only |
 | `--accept-chapter N` | off | Rebuild the local book with the latest completed take |
 | `--inspect` | off | List detected chapters, no synthesis |
+| `--profile NAME` | optional | Select a named profile or explicit TOML file and runtime |
+| `--doctor [--json]` | off | Inspect hardware and the selected Python environment |
+| `--validate [--json]` | off | Exercise sample interruption, recovery and M4B export with a profile |
+| `--adapter FILE`, `--adapter-model ID`, `--adapter-rate HZ` | off | Configure a trusted Python waveform adapter with `--engine adapter` |
 | `--import-report` | off | Print the source verification summary and excluded text as JSON, then exit |
 | `--offline` | off | Require cached model/voice assets |
 | `--list-voices` | off | List common voice presets for selected engine |
@@ -641,7 +684,7 @@ after the checks. Use the exact options planned for the render, including
 any migration flags. `--inspect` still lists chapter numbers and word counts.
 
 - The report estimates audio length, audio size, additional disk space on
-  each volume and remaining FP32 staged Qwen time. Estimates use 170 WPM,
+  each volume and remaining FP32 staged Qwen time on the GTX 1080 Ti. Estimates use 170 WPM,
   short GTX 1080 Ti trials and the proportion of checkpointed segments.
   Audit time is a separate uncached estimate. Model downloads and unrelated
   disk activity are excluded.

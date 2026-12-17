@@ -1,0 +1,12 @@
+# Standard Qwen. Allow the runtime to select device, precision and waveform decoder.
+engine = "qwen"
+environment = ".venv-qwen"
+support = "experimental"
+
+[options]
+device = "auto"
+qwen_dtype = "auto"
+qwen_decoder = "auto"
+qwen_reference = "voices/american-literary.wav"
+continuous_context = true
+audit = true

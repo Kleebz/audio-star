@@ -91,6 +91,7 @@ def test_preflight_without_writing_or_loading_tts(tmp_path, monkeypatch, capsys)
     monkeypatch.setattr(audiobook, "resolve_device", lambda *args: "cuda")
     monkeypatch.setattr(audiobook, "load_engine", lambda *args, **kw: pytest.fail("unexpected synthesis"))
     monkeypatch.setattr(preflight, "free_vram", lambda: 1000)
+    monkeypatch.setattr(preflight, "gpu_name", lambda: "NVIDIA GeForce GTX 1080 Ti")
     monkeypatch.setattr(sys, "argv", [
         "audiobook.py", str(source), "--engine", "qwen", "--library", "--preflight",
         "--qwen-decoder", "staged", "--qwen-dtype", "float32", "--format", "wav",

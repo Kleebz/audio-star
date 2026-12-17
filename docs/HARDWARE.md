@@ -1,0 +1,104 @@
+# Choosing a rendering profile
+
+Start from the checkout root with Python 3.11 or 3.12. The doctor uses the
+standard library and can run before installing the speech packages.
+
+```sh
+python3 audiobook.py --doctor --json
+python3 audiobook.py --profile kokoro-cpu --doctor
+python3 audiobook.py --profile qwen-auto --doctor --json
+```
+
+The first command inspects the current interpreter. The others inspect the
+environment named in the profile. The Bash launcher uses the GTX 1080 Ti
+profile for a bare `--doctor` or `--validate`. On Windows use `python` from
+your activated environment or `py -3.12` in place of `python3`.
+
+## Interpreting results
+
+- `system` describes CPU, architecture, OS and RAM. `nvidia` lists physical
+  devices visible to nvidia-smi, even when the environment lacks PyTorch.
+- `runtime` contains the Python and package versions in the selected
+  interpreter. `accelerators` reports the default PyTorch device per backend
+  (CUDA, ROCm, MPS or XPU). Each tested precision completed a tiny matrix
+  multiply. Emulation is possible. Check `native_bfloat16` separately on CUDA.
+  A probe may briefly allocate device memory. No weights are loaded.
+- `tools` describes command availability. Vulkan tooling alone cannot confirm a
+  working Fish backend. `cached_weight_candidates` checks known Hugging Face
+  snapshot directories for weight files. Tokenizers, codecs, voices and other
+  files may still be missing. No network calls are needed for diagnostics.
+- Investigate `issues` even when the command exits successfully. A missing
+  environment produces a null runtime. Use preflight and validation to check
+  full dependencies including the separate audit environment.
+
+## Profiles
+
+| Name | Environment | Intended path | Evidence |
+| --- | --- | --- | --- |
+| gtx-1080-ti | .venv-qwen-fast | Faster-Qwen 1.7B, staged CUDA FP32, audit | Maintainer verified on Linux GTX 1080 Ti |
+| kokoro-cpu | .venv | Kokoro af_heart, CPU, no audit | Two-chapter smoke test on Linux Ryzen 3900X |
+| qwen-auto | .venv-qwen | Standard Qwen, auto device and precision, audit | Two-chapter smoke test on Linux GTX 1080 Ti, CUDA FP16 |
+| adapter-example | .venv | Synthetic tone, CPU, no weights | Pipeline exercise only |
+
+The support label applies to the documented combination. **Maintainer verified**
+means the maintainer has run and reviewed it directly. **Community verified**
+requires contributor evidence for that hardware and a reviewed report.
+**Experimental** is the default for new or partially tested setups. A profile
+label is a declaration. Check the evidence before recommending it.
+
+The two Qwen sample runs passed automatic speech checks after a simulated
+interruption. The Kokoro CPU and test-tone runs verified restart and export
+without the optional speech audit. The test suite simulates ROCm, MPS and
+XPU diagnostics. Those devices still need real hardware and listening trials.
+
+Use the [installation instructions](../README.md#install) for your engine.
+On a CUDA machine install a PyTorch build appropriate for that card and driver.
+The legacy Pascal wheel pins in the README apply to the maintainer's setup.
+Test standard Qwen before experimenting with graph acceleration. The built-in
+Torch paths select CPU or CUDA. ROCm, Apple Metal and Intel XPU require
+independent validation and may need a [new adapter](ADDING_A_MODEL.md).
+Fish has a separate audio.cpp backend. GPU support for Whisper is independent.
+
+## Customize a machine
+
+Copy a profile to `profiles/local-my-pc.toml` and edit the copy. Personal
+`local-*.toml`, `adapters/local-*.py` and `.venv-*/` paths are ignored by Git.
+Select the copy by its stem or pass an explicit TOML path.
+
+```toml
+engine = "kokoro"
+environment = ".venv"
+support = "experimental"
+
+[options]
+device = "cpu"
+voice = "af_heart"
+bitrate = 64
+audit = false
+```
+
+```sh
+./render_book.sh --profile local-my-pc --doctor
+./render_book.sh samples/book_pipeline_smoke.txt --profile local-my-pc --preflight
+./render_book.sh --profile local-my-pc --validate
+./render_book.sh "book.epub" --profile local-my-pc --bitrate 96
+```
+
+- `environment` names a virtual environment under the checkout or `current`
+  for the interpreter starting the profile. Use the direct Python command
+  for precise control over `current`. Repository-relative paths in profiles
+  always start at the checkout root, including when the TOML lives elsewhere.
+  CLI paths start at the calling directory. Review profiles and adapter code
+  before use. A profile can select a local Python executable or adapter.
+- Options mirror CLI names with underscores. Use true/false for `audit`,
+  `continuous_context`, `fast`, `sync_text` and `offline`. See `OPTIONS` in
+  [profile_cli.py](../profile_cli.py) for the full allowlist. Unknown keys fail.
+  Use a separate environment and profile when switching engines or Qwen runtimes.
+- Profiles start with library M4B, 64 kbps, sync text and offline mode.
+  Staged Qwen uses compact caches. Other profiles retain WAV checkpoints.
+  Pass individual CLI options to override the profile for a run. Qwen honors
+  `AUDIOSTAR_NARRATOR` and `AUDIOSTAR_QWEN_PYTHON`. Clear these variables
+  before sharing a reproduction. Model licenses and download terms vary.
+- Keep the same synthesis options on resume. Choose a separate `--out`
+  when comparing editions. See [optimization](OPTIMIZATION.md) and
+  [validation](VALIDATION.md) before starting a full book.

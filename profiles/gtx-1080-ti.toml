@@ -1,0 +1,14 @@
+# Equivalent to the default Linux launcher on the maintainer's workstation.
+engine = "qwen"
+environment = ".venv-qwen-fast"
+support = "maintainer-verified"
+
+[options]
+device = "cuda"
+fast = true
+qwen_size = "1.7b"
+qwen_dtype = "float32"
+qwen_decoder = "staged"
+qwen_reference = "voices/american-literary.wav"
+continuous_context = true
+audit = true

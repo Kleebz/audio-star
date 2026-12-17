@@ -3,6 +3,18 @@
 # override these defaults (e.g. --preview, --split, --format mp3, --out).
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Profile selection must happen before the Qwen-only defaults are applied.
+tool=false
+for arg in "$@"; do
+  case "$arg" in
+    --) break ;;
+    --profile|--profile=*) exec python3 "$root/profile_cli.py" "$@" ;;
+    --doctor|--validate) tool=true ;;
+  esac
+done
+if [[ "$tool" == true ]]; then
+  exec python3 "$root/profile_cli.py" --profile gtx-1080-ti "$@"
+fi
 # Legacy decoder and migration commands must keep using their original
 # environment and cache. An explicit runtime selection always takes priority.
 runtime=auto

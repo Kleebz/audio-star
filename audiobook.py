@@ -31,6 +31,14 @@ import tempfile
 import warnings
 from urllib.parse import unquote, urlsplit
 
+# Bootstrap before importing numpy, ebooklib or a speech backend. This also
+# makes the doctor usable on a fresh checkout and supports non-Bash hosts.
+if __name__ == "__main__":
+    options = sys.argv[1:sys.argv.index("--")] if "--" in sys.argv else sys.argv[1:]
+    if any(arg.split("=")[0] in ("--profile", "--doctor", "--validate") for arg in options):
+        from profile_cli import dispatch
+        raise SystemExit(dispatch(sys.argv[1:]))
+
 from engines import (DEFAULT_VOICES, KOKORO_VOICES, POCKET_VOICES, QWEN_SMALL_MODEL,
                      QWEN_VOICES, QWEN_STYLE, QWEN_MODEL, QWEN_BASE_MODEL, VOX_MODEL, engine_version, load_engine, engine_sample_rate,
                      resolve_device, qwen_precision, qwen_decoder_device, vox_precision, tempo_filter,
@@ -423,10 +431,15 @@ def main() -> int:
         return run(stack)
 
 
-def run(stack) -> int:
-    ap = argparse.ArgumentParser(description="Local audiobook generator — Kokoro, Pocket, Qwen3-TTS, VoxCPM2 or Fish S2 Pro")
+def run(stack, *, after_chapter=None) -> int:
+    ap = argparse.ArgumentParser(description="Local audiobook generator",
+        epilog="Use --doctor [--json], --profile NAME or --profile NAME --validate [--json].",
+        allow_abbrev=False)
     ap.add_argument("input", nargs="?", help=".txt or .epub file")
-    ap.add_argument("--engine", choices=["kokoro", "pocket", "qwen", "vox", "fish"], default="kokoro")
+    ap.add_argument("--engine", choices=["kokoro", "pocket", "qwen", "vox", "fish", "adapter"], default="kokoro")
+    ap.add_argument("--adapter", type=Path, help="trusted Python file implementing create(config)")
+    ap.add_argument("--adapter-model", help="model identifier including weights and runtime revision")
+    ap.add_argument("--adapter-rate", type=int, help="adapter output sample rate in Hz")
     ap.add_argument("--voice", help="Built-in voice (Kokoro supports blends); VoxCPM2/Fish use a reference audio file")
     ap.add_argument("--lang", default=None,
                     help="Kokoro language code; Pocket and Qwen default to English")
@@ -453,7 +466,7 @@ def run(stack) -> int:
     ap.add_argument("--cached-only", action="store_true", help="export existing complete cache only; never load a TTS model")
     ap.add_argument("--cache-status", action="store_true", help="show reusable audio/token checkpoints without rendering")
     ap.add_argument("--no-unwrap", action="store_true", help="preserve TXT line breaks")
-    ap.add_argument("--device", default="auto", choices=["auto", "cuda", "cpu"])
+    ap.add_argument("--device", default="auto", help="auto, cuda or cpu. Local adapters may define additional devices")
     ap.add_argument("--list-voices", action="store_true")
     ap.add_argument("--style", help="Qwen/Vox/Fish: natural-language direction for narration")
     ap.add_argument("--qwen-dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto",
@@ -511,6 +524,21 @@ def run(stack) -> int:
     ap.add_argument("--readalong-language", default=None, help="BCP 47 language tag for the read-along EPUB (defaults to EPUB metadata or en)")
     args = ap.parse_args()
 
+    if args.engine == "adapter":
+        if not args.adapter or not args.adapter.is_file() or not args.adapter_model:
+            ap.error("--engine adapter requires --adapter FILE and --adapter-model ID")
+        if not args.adapter_rate or not 8000 <= args.adapter_rate <= 192000:
+            ap.error("--adapter-rate must be between 8000 and 192000 Hz")
+        if not re.fullmatch(r"[A-Za-z0-9:_-]+", args.device):
+            ap.error("invalid adapter device")
+        if args.list_voices:
+            print("The selected adapter defines --voice. See its documentation.")
+            return 0
+    elif any(v is not None for v in (args.adapter, args.adapter_rate, args.adapter_model)):
+        ap.error("adapter options require --engine adapter")
+    elif args.device not in ("auto", "cuda", "cpu"):
+        ap.error("built-in engines require --device auto, cuda or cpu")
+
     chapter_number = args.regen_chapter if args.regen_chapter is not None else args.accept_chapter
     if args.chapter_pronunciations and args.regen_chapter is None:
         ap.error("--chapter-pronunciations requires --regen-chapter")
@@ -549,8 +577,8 @@ def run(stack) -> int:
         ap.error("Fish options require --engine fish")
     if args.fish_seed is not None and args.fish_seed < 0:
         ap.error("--fish-seed must be nonnegative")
-    if args.style is not None and args.engine not in ("qwen", "vox", "fish"):
-        ap.error("--style requires --engine qwen, vox or fish")
+    if args.style is not None and args.engine not in ("qwen", "vox", "fish", "adapter"):
+        ap.error("--style requires --engine qwen, vox, fish or adapter")
     if (args.vox_dtype != "auto" or args.vox_reference_text) and args.engine != "vox":
         ap.error("Vox precision and transcript options require --engine vox")
     if args.vox_reference_text and args.style is not None:
@@ -716,11 +744,16 @@ def run(stack) -> int:
             fish_executable, fish_model = find_fish_runtime(args.audiocpp, args.fish_model)
         except (OSError, ValueError) as exc:
             ap.error(f"invalid Fish reference/runtime: {exc}")
-    voice = args.qwen_reference.stem if args.qwen_reference else (args.voice or DEFAULT_VOICES[args.engine])
+    voice = args.qwen_reference.stem if args.qwen_reference else (args.voice or DEFAULT_VOICES.get(args.engine, "default"))
     lang = args.lang or (voice[0] if args.engine == "kokoro" else "English" if args.engine == "qwen" else "auto" if args.engine in ("vox", "fish") else "english")
     style = None if args.qwen_reference else (args.style if args.style is not None else (QWEN_STYLE if args.engine == "qwen" else None))
     try:
-        if args.engine == "fish":
+        if args.engine == "adapter":
+            from adapter_api import AdapterConfig, load_adapter
+            adapter_source = args.adapter.read_bytes()
+            release = "adapter-v1 " + hashlib.sha256(adapter_source).hexdigest()
+            device = args.device
+        elif args.engine == "fish":
             release = audio_cpp_version(fish_executable)
             device = args.fish_backend or (args.device if args.device != "auto" else "vulkan")
         else:
@@ -738,8 +771,8 @@ def run(stack) -> int:
     except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         ap.error(str(exc))
 
-    limit = args.chunk_chars or {"kokoro": 320, "pocket": 400, "qwen": 550, "vox": 550, "fish": 550}[args.engine]
-    sample_rate = engine_sample_rate(args.engine)
+    limit = args.chunk_chars or {"kokoro": 320, "pocket": 400, "adapter": 400}.get(args.engine, 550)
+    sample_rate = args.adapter_rate if args.engine == "adapter" else engine_sample_rate(args.engine)
 
     def render_name(mode):
         book_name = safe_name(path.stem)
@@ -779,7 +812,9 @@ def run(stack) -> int:
         # Source-first chunking keeps pronunciation replacements paired to
         # their original text; don't reuse a pre-change pronunciation cache.
         settings["pronunciation_chunking"] = "source-first-v1"
-    if args.engine != "kokoro" and args.speed != 1:
+    if args.engine == "adapter":
+        settings.update(model=args.adapter_model, style=style)
+    if args.engine not in ("kokoro", "adapter") and args.speed != 1:
         settings["tempo_filter"] = tempo_filter(args.speed)
     if args.engine == "qwen":
         base_model = QWEN_SMALL_MODEL if args.qwen_size == "0.6b" else QWEN_BASE_MODEL
@@ -984,6 +1019,10 @@ def run(stack) -> int:
                 elif args.engine == "vox":
                     engine = load_engine(args.engine, voice, lang, args.speed, device, style, precision,
                                          reference_text=reference_text)
+                elif args.engine == "adapter":
+                    config = AdapterConfig(args.adapter_model, voice, lang, device, sample_rate,
+                                           args.speed, style, args.offline)
+                    engine = load_adapter(args.adapter, adapter_source, config)
                 elif args.engine == "fish":
                     engine = FishEngine(fish_executable, fish_model, voice, reference_text,
                                         args.speed, device, style, fish_seed)
@@ -993,6 +1032,8 @@ def run(stack) -> int:
                 print(f"\r  {done}/{total} segments{' (cached)' if cached else '         '}", end="", flush=True)
             dur = render_chapter(engine, chunks, wav_path, segment_dir,
                                  sample_rate, progress, paths=paths)
+            if after_chapter:
+                after_chapter(i)
             print(f"\n  {dur/60:.1f} minutes of audio")
             wav_paths.append(wav_path)
             durations.append(dur)

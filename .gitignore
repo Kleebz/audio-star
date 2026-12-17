@@ -60,3 +60,8 @@ desktop.ini
 
 # Optional isolated CUDA graph renderer
 .venv-qwen-fast/
+
+# Machine-specific profiles, adapters and runtime environments
+profiles/local-*.toml
+adapters/local-*.py
+.venv-*/

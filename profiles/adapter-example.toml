@@ -1,0 +1,11 @@
+# A deterministic test tone for checking the pipeline without any model weights.
+engine = "adapter"
+environment = ".venv"
+support = "experimental"
+
+[options]
+adapter = "adapters/example.py"
+adapter_model = "tone-v1"
+adapter_rate = 24000
+device = "cpu"
+audit = false

@@ -1,0 +1,8 @@
+engine = "kokoro"
+environment = ".venv"
+support = "experimental"
+
+[options]
+device = "cpu"
+voice = "af_heart"
+audit = false

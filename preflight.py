@@ -115,6 +115,14 @@ def free_vram():
         return None
 
 
+def gpu_name():
+    try:
+        import torch
+        return torch.cuda.get_device_name()
+    except (ImportError, OSError, AssertionError, RuntimeError, AttributeError):
+        return None
+
+
 def preflight(args, chapters, metadata, settings, jobs, root, old, destination, source):
     rate = settings["sample_rate"]
     status = cache_status(jobs, root, rate, old)
@@ -132,9 +140,10 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
     print(f"  Audio: ~{seconds / 60:.1f} min at {170 * args.speed:g} WPM, ~{human_size(audio)} {args.format.upper()}")
     print(f"  Segments: {status['audio_segments']} audio, {status['token_only_segments']} token-only, "
           f"{status['missing_segments']} need synthesis")
-    if staged and settings.get("precision") == "float32":
-        if args.fast:
-            print(f"  Faster-Qwen text mode: {settings['text_mode']}")
+    if args.fast:
+        print(f"  Faster-Qwen text mode: {settings['text_mode']}")
+    card = gpu_name() if staged and settings["device"] == "cuda" else None
+    if staged and settings.get("precision") == "float32" and "1080 Ti" in (card or ""):
         # Local matched 1080 Ti timings, token generation + waveform decode.
         small = args.qwen_size == "0.6b"
         factor = (1.60 if small else 1.27) if args.fast else .58
@@ -145,6 +154,8 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
             audit = seconds / 60 * (.846 if args.audit_device == "cpu" else .092)
             print(f"  Full uncached audit: ~{audit:.1f} min assuming "
                   f"{'CPU' if args.audit_device == 'cpu' else 'CUDA'} (cached transcripts reduce this)")
+    elif staged and decode:
+        print(f"  No runtime estimate for {card or settings['device']}. Use --validate with your profile.")
     if settings["device"] == "cuda" and (decode or (args.audit and args.audit_device != "cpu")):
         free = free_vram()
         if free is None:

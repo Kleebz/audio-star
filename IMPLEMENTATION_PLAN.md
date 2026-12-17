@@ -404,6 +404,18 @@ rendered successfully, using 839 and 640 positions respectively.
   *Pride and Prejudice* retained the preface, 61 story chapters and 67
   captions. Chapter I is now CLI chapter 2 in this edition.
 
+## 15. Portable profiles and contributor validation
+
+- [x] Inspect hardware and runtime packages offline with `--doctor --json`.
+  Keep the default launcher compatible with existing GTX 1080 Ti checkpoints.
+- [x] Select a TOML profile and isolated interpreter. Provide a waveform
+  adapter example with cache separation by model revision and code digest.
+- [x] Validate interruption, restart and synchronized M4B export on the
+  supplied sample using Faster-Qwen, standard Qwen, Kokoro CPU and the
+  model-free tone adapter. Both Qwen audits passed on this machine.
+- [ ] Review [community evidence](docs/VALIDATION.md) before promoting
+  profiles for additional hardware.
+
 ## Later candidates
 
 1. **Passage repair.** Revisit smaller replacements if whole chapters

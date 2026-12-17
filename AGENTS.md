@@ -1,11 +1,29 @@
 # Audio-Star — agent quick reference
 
-Audio-Star converts local TXT/EPUB books to chaptered audiobooks. The primary
-workflow is **quality-first Qwen3-TTS**, not another round of model or voice
-benchmarking. Use this file for routine CLI requests; consult `README.md` only
-for installation, alternative engines, or implementation details.
+Audio-Star converts local TXT/EPUB books to chaptered audiobooks. Use the
+user's established workflow for routine requests. For installation and
+engine-specific dependencies see [README.md](README.md).
 
-## Preferred workflow
+## New machines and models
+
+1. Read [hardware profiles](docs/HARDWARE.md). Start with
+   `python3 audiobook.py --doctor --json`, then repeat with `--profile NAME`
+   to inspect that interpreter. Check installed acceleration and weights
+   before selecting an engine. Never assume a contributor owns a GTX 1080 Ti.
+2. Prefer an existing profile or edit an ignored `profiles/local-my-pc.toml`
+   copy. Use isolated dependencies. Review code before executing profiles
+   or adapters. Confirm large downloads with the user.
+3. For new engines follow [the adapter contract](docs/ADDING_A_MODEL.md).
+   Keep library output, import checks and recovery in the shared pipeline.
+   Keep hardware-specific tuning in the adapter or profile.
+4. Run `./render_book.sh --profile NAME --validate --json` on the bundled
+   sample. For Windows use `python audiobook.py --profile NAME --validate --json`.
+   Check [validation](docs/VALIDATION.md), [tuning](docs/OPTIMIZATION.md)
+   and [troubleshooting](docs/TROUBLESHOOTING.md). Mark untested setups
+   experimental. Report the resolved device and limitations. Only share
+   sanitized results with permission.
+
+## Maintainer's existing workflow
 
 Run from the repository root (quote paths containing whitespace):
 
@@ -22,7 +40,8 @@ synthetic narrator `voices/american-literary.wav` plus its `.txt` transcript.
 The audit uses `.venv-audit` or `.venv` after synthesis. Whisper tries CUDA
 first, then resumes on CPU if the GPU fails. Use `--audit-device cuda` to
 require CUDA or `--audit-device cpu` to force CPU for new transcriptions.
-On the existing GTX 1080 Ti setup, everything is already configured locally.
+This is the tested Linux GTX 1080 Ti setup. On another machine, include
+`--profile NAME` in the following recipes as appropriate.
 
 ## Command recipes
 
