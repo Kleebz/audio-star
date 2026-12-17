@@ -38,6 +38,7 @@ def test_quick_help_is_short_and_works_without_setup(fresh_checkout):
     quick = fresh_checkout("--help")
     assert fresh_checkout("-h") == fresh_checkout() == quick
     assert len(quick.splitlines()) <= 30
+    assert "--batch DIRECTORY" in quick
     assert "Audio-Star" in quick and "resume" in quick
     assert '--preview 150' in quick and '"book.epub"' in quick
     assert "--list-profiles" in quick and "--help-all" in quick and "--qwen-decoder" not in quick
@@ -48,7 +49,8 @@ def test_full_help_and_tool_guides_do_not_require_a_profile(fresh_checkout):
     full = fresh_checkout("--help-all")
     for option in ("--profile", "--list-profiles", "--doctor", "--validate", "--json", "--repeat", "--adapter-rate",
                    "--qwen-decoder", "--no-fast", "--no-offline", "--accept-chapter", "--audit-device",
-                   "--readalong-epub", "--import-report", "--cache-status"):
+                   "--readalong-epub", "--import-report", "--cache-status",
+                   "--batch", "--continue-on-error", "--fail-fast", "--cooldown"):
         assert option in full
     assert "--json" in fresh_checkout("--doctor", "-h")
     assert "--json" in fresh_checkout("--list-profiles", "-h")

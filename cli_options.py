@@ -23,11 +23,14 @@ def print_help(argv, *, launcher=False):
         print(f"""Audio-Star | Turn an EPUB or TXT file into a local audiobook
 
 Usage  {command} BOOK [options]
+       {command} --batch DIRECTORY [options]
 {default}
 
 Common options
   --list-profiles      List built-in and private profiles (also --json)
   --profile NAME       Choose a rendering profile or TOML file
+  --batch DIRECTORY    Render EPUB and TXT books one at a time
+  --fail-fast          Stop a batch after the first failed book
   --doctor             Check hardware and installed packages
   --validate           Test a profile on the bundled sample
   --inspect            List chapters and word counts
@@ -70,7 +73,7 @@ def render_parser(command=None, *, launcher=False):
     defaults = ("The launcher uses Faster-Qwen on CUDA, library output, 64 kbps M4B and offline mode."
                 if launcher else "Direct Python defaults to Kokoro, flat output and 96 kbps M4B.")
     ap = argparse.ArgumentParser(
-        prog=command, usage="%(prog)s BOOK [options]",
+        prog=command, usage="%(prog)s (BOOK | --batch DIRECTORY) [options]",
         description=f"Audio-Star | Full command reference\n{defaults}\n"
                     "Profiles set their own defaults. See docs/USAGE.md for examples.",
         formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
@@ -86,6 +89,17 @@ def render_parser(command=None, *, launcher=False):
         tools.add_argument("--repeat", metavar="N", help="repeat the validation sample 1–50 times")
 
     ap.add_argument("input", nargs="?", help=".txt or .epub file")
+
+    group = ap.add_argument_group("Batch rendering")
+    group.add_argument("--batch", type=Path, metavar="DIRECTORY",
+                       help="render the folder's EPUB and TXT files sequentially, skipping verified books")
+    policy = group.add_mutually_exclusive_group()
+    policy.add_argument("--continue-on-error", action="store_true",
+                        help="continue past individual book failures (batch default)")
+    policy.add_argument("--fail-fast", action="store_true",
+                        help="stop the queue on a failed book")
+    group.add_argument("--cooldown", type=int, metavar="SECONDS",
+                       help="wait this many seconds between batch renders")
 
     group = ap.add_argument_group("Engine and voice")
     group.add_argument("--engine", choices=["kokoro", "pocket", "qwen", "vox", "fish", "adapter"],
@@ -190,7 +204,7 @@ def render_parser(command=None, *, launcher=False):
                        help="Whisper device, independent of synthesis (default auto, CUDA then CPU)")
 
     group = ap.add_argument_group("Synchronized text")
-    group.add_argument("--sync-text", action=argparse.BooleanOptionalAction, default=False,
+    group.add_argument("--sync-text", action=argparse.BooleanOptionalAction, default=None,
                        help="export original text with chapter and segment timestamps (JSON + WebVTT)")
     group.add_argument("--readalong-epub", action="store_true",
                        help="also export a synchronized EPUB 3 with embedded audio (combined M4B only)")

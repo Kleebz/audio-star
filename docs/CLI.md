@@ -11,6 +11,10 @@ CLI flags can override individual settings.
 | Flag | Default | Description |
 |---|---|---|
 | `input` | — | TXT or EPUB file |
+| `--batch DIRECTORY` | off | [Render a folder](USAGE.md#render-a-folder) of EPUB and TXT files sequentially in filename order. Replaces the input file. |
+| `--continue-on-error` | on | Continue past individual book failures and return a nonzero exit code if any failed |
+| `--fail-fast` | off | Stop a batch on the first render failure or block it if a preflight fails |
+| `--cooldown SECONDS` | 0 | Wait between books in a batch |
 | `-h`, `--help` | off | Show the short guide with examples |
 | `--help-all` | off | Show grouped options for all engines and profiles |
 | `--engine` | `kokoro` | `kokoro`, `pocket`, `qwen`, `vox`, `fish` or `adapter` |

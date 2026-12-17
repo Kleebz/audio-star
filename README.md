@@ -68,6 +68,11 @@ If the first section is a preface, choose the chapter number from
 **To pause**, press Ctrl+C. **To resume**, repeat the same command with
 the same book, voice and profile. Completed checkpoints are reused.
 
+**For several books**, put the EPUB or TXT files in one folder and run
+`python audiobook.py --profile kokoro-cpu --batch "Books"`. The
+[batch queue](docs/USAGE.md#render-a-folder) runs one book at a time in
+filename order. Add `--preflight` to check the queue without rendering.
+
 ## Find your audio
 
 The launcher and included profiles save a single M4B with chapter markers

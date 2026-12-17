@@ -464,9 +464,17 @@ def main() -> int:
         return run(stack)
 
 
-def run(stack, *, after_chapter=None) -> int:
+def run(stack, *, after_chapter=None, batch_job=None) -> int:
     ap = render_parser()
     args = ap.parse_args()
+    if batch_job is not None:
+        args.input = batch_job.source
+        args.sync_text = True
+    elif args.batch is not None:
+        from batch_render import run_batch
+        return run_batch(args, ap)
+    elif args.continue_on_error or args.fail_fast or args.cooldown is not None:
+        ap.error("--continue-on-error, --fail-fast and --cooldown require --batch DIRECTORY")
 
     if args.engine == "adapter":
         if not args.adapter or not args.adapter.is_file() or not args.adapter_model:
@@ -889,8 +897,25 @@ def run(stack, *, after_chapter=None) -> int:
         if folder:
             check_destination(out_dir, folder, index_name, settings["source"], audio_names, render_key,
                               verified_legacy=verified_legacy)
+        # Chapter acceptance may enable a read-along export. Record the effective
+        # export options separately so they never invalidate speech checkpoints.
+        if render_key:
+            export_key = cache_key({
+                "format": args.format, "split": args.split, "bitrate": args.bitrate,
+                "title": book_title, "author": book_author,
+                "cover": hashlib.sha256(cover_data).hexdigest() if cover_data else None,
+                "readalong": args.readalong_language if args.readalong_epub else None,
+                "audit": (args.audit_model or "large-v3") if args.audit else None,
+            })
+        if batch_job is not None:
+            audit_path = out_dir / report_dir / f"{book_name}.{args.engine}.{render_key[:8]}.audit.json"
+            if batch_job.check(args, destination / index_name, audio_names, settings["source"],
+                               render_key, export_key, export_name, audit_path, bool(cover_data)):
+                return 0
         labeled = [(source_report.titles[name], body) for name, body in chapters]
-        preflight(args, labeled, metadata, settings, jobs, chapters_dir, old_cache, destination, path)
+        estimate = preflight(args, labeled, metadata, settings, jobs, chapters_dir, old_cache, destination, path)
+        if batch_job is not None:
+            batch_job.result.update(estimate)
     except (KeyError, TypeError, ValueError, OSError) as exc:
         ap.error(str(exc))
     if args.preflight:
@@ -1073,6 +1098,7 @@ def run(stack, *, after_chapter=None) -> int:
                 source_info = {"filename": path.name, "sha256": settings["source"]}
                 if render_key:
                     source_info["render_key"] = render_key
+                    source_info["export_key"] = export_key
                 if active:
                     source_info["chapter_takes"] = {n: take["id"] for n, take in active.items()}
                 export_sync(index_path, encoded_paths, titles, [body for _, body in chapters],
@@ -1109,9 +1135,12 @@ def run(stack, *, after_chapter=None) -> int:
         return 130
     except Exception as exc:
         print(f"\nError: {exc}\nCompleted checkpoints saved in {chapters_dir}", file=sys.stderr)
+        if batch_job is not None:
+            batch_job.result["error"] = str(exc)
         if args.engine == "qwen" and "out of memory" in str(exc).lower():
             print("Resume with the same synthesis settings after freeing GPU memory.", file=sys.stderr)
-            print(shlex.join([sys.executable, *sys.argv]), file=sys.stderr)
+            if batch_job is None:
+                print(shlex.join([sys.executable, *sys.argv]), file=sys.stderr)
         return 1
 
     if args.audit:
@@ -1135,6 +1164,10 @@ def run(stack, *, after_chapter=None) -> int:
     elapsed = time.monotonic() - started
     print(f"\nDone: {sum(durations)/60:.1f} min audio in {elapsed:.1f}s ({sum(durations)/max(elapsed, .001):.1f}x realtime)")
     print(f"Output: {destination.resolve()}")
+    if batch_job is not None:
+        batch_job.result["status"] = "completed"
+        if args.audit:
+            batch_job.audit_result(report)
     return 0
 
 

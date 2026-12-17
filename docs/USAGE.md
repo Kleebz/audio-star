@@ -12,6 +12,7 @@ engine environment.
 - [Custom pronunciations](#custom-pronunciations)
 - [Audiobookshelf folders](#audiobookshelf-library)
 - [Preflight](#preflight)
+- [Rendering a folder](#render-a-folder)
 - [Resuming and exporting](#output-and-resume)
 - [Synchronized text](#synchronized-text-for-an-interactive-reader)
 - [Read-along EPUBs](#epub-read-along-export)
@@ -315,6 +316,44 @@ To import an earlier combined M4B, keep the matching `.m4b.sync.json` and
 The importer verifies both hashes, the container and chapter markers,
 updates the relative links and checks all cues. It creates a new library
 copy with no audio encoding and leaves the originals and audit report in place.
+
+## Render a folder
+
+Put the books you want in one folder. Check the queue with the first command
+and start it with the second. Add the same `--profile NAME` to both commands
+to choose a narrator and runtime for the whole batch.
+
+```sh
+./render_book.sh --batch "$HOME/Downloads/Audiobooks" --preflight
+./render_book.sh --batch "$HOME/Downloads/Audiobooks"
+```
+
+Audio-Star reads the folder once, in case-insensitive filename order. It
+leaves inputs in place. Only top-level EPUB and TXT files are included.
+Hidden files, symlinks, `*.readalong.epub` and the selected voice transcript
+are excluded. Keep unrelated text files elsewhere. For a specific order,
+prefix new books with `01`, `02` and so on **before** starting them.
+
+Every run checks the queue before loading a speech model. The disk estimate
+allows for all pending books retaining their caches. On supported hardware
+the time estimate includes an uncached audit if enabled and excludes setup
+and export. Each book finishes in a separate process before the next starts.
+Add `--cooldown 60` to wait one minute between renders.
+
+**To resume**, press Ctrl+C to stop the queue and repeat the command later.
+You can move an unfinished book into the folder. Keep its filename, contents,
+profile, render settings and cache location unchanged. Verified outputs are
+skipped, including books completed individually. Batches use synchronized
+text to check the source, audio and companion files. An older sync index
+may lack export details such as bitrate. Use another `--out` for a new edition.
+
+**For overnight runs**, the queue continues past individual failed imports
+or renders by default. Three consecutive render failures stop the run.
+Conflicting local destinations and insufficient combined disk space block
+the queue. Use `--fail-fast` to stop on any failed book.
+Any failure gives a nonzero exit code.
+Check the terminal summary or `out/reports/batch-*.json` for results and
+audit flags. A preflight-only check leaves no report.
 
 ## Preflight
 

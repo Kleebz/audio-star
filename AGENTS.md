@@ -17,6 +17,7 @@ local audit, synchronized text and a 64 kbps M4B.
 ./render_book.sh "book.epub" --chapter 3 --preview 150
 ./render_book.sh "book.epub" --preflight
 ./render_book.sh "book.epub" --cache-status
+./render_book.sh --batch "Books" --preflight
 ```
 
 Discover profiles with `./render_book.sh --list-profiles --json`. Use a
@@ -28,6 +29,9 @@ and flat output. Use `--help` for common flags and `--help-all` for all flags.
 - For a command request, give the command. Start a long render only when
   requested. Use `--inspect` to check numbering and `--import-report` to
   review source exclusions.
+- For [a folder of books](docs/USAGE.md#render-a-folder), omit `--preflight`
+  to run sequentially. Preserve filenames for resume. Repeating the batch
+  skips verified books. Use `--fail-fast` to stop on the first failed book.
 - For voice cloning or excerpt selection, follow the [Qwen voice guide](docs/VOICE_CLONING.md).
   Compare natural sentence pacing across excerpts. Start with two short
   previews at 1.0× and leave the default narrator unchanged.

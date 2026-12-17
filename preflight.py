@@ -143,6 +143,8 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
     if args.fast:
         print(f"  Faster-Qwen text mode: {settings['text_mode']}")
     card = gpu_name() if staged and settings["device"] == "cuda" else None
+    minutes = None
+    audit = 0
     if staged and settings.get("precision") == "float32" and "1080 Ti" in (card or ""):
         # Local matched 1080 Ti timings, token generation + waveform decode.
         small = args.qwen_size == "0.6b"
@@ -173,6 +175,9 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
     extras = source.stat().st_size if args.library and source.suffix.lower() == ".epub" else 0
     # An optional readalong remux and its ZIP can coexist with the M4B.
     output = audio * (3 if args.readalong_epub else 1) + extras
-    check_space([(root, cache * 1.15 + words * 30), (destination, output * 1.15 + words * 60)])
+    space = [(root, cache * 1.15 + words * 30), (destination, output * 1.15 + words * 60)]
+    check_space(space)
     check_text(chapters, metadata.language, settings["lang"],
                bool(new and args.engine == "qwen" and not args.lang and not args.cached_only))
+    return {"words": words, "minutes": None if minutes is None else minutes + audit,
+            "space": [(str(path), size) for path, size in space]}

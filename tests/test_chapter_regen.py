@@ -143,6 +143,7 @@ def test_publication_error_restores_previous_book_and_active_take(story, monkeyp
 def test_combined_book_rebuild_updates_markers_cues_and_readalong(story):
     assert story.run("--readalong-epub") == 0
     index = next(story.out.rglob("*.sync.json"))
+    export_key = json.loads(index.read_text())["source"]["export_key"]
     vtt = next(story.out.rglob("*.vtt"))
     readalong = next(story.out.rglob("*.readalong.epub"))
     audio = next(story.out.rglob("*.m4b"))
@@ -151,6 +152,7 @@ def test_combined_book_rebuild_updates_markers_cues_and_readalong(story):
     assert all(digest(p) == previous for p, previous in old.items())
     assert story.run("--accept-chapter", "2") == 0
     assert all(digest(p) != previous for p, previous in old.items())
+    assert json.loads(index.read_text())["source"]["export_key"] == export_key
     assert len(story.calls) == 4
 
 
