@@ -156,6 +156,9 @@ both full-book renders, use different `--out` directories. The included
 
 ### Audition a narrator before committing hours of audio
 
+For Qwen Base, follow [Voice cloning and excerpt selection](VOICE_CLONING.md)
+to prepare a recording, test prose and dialogue, and reuse a private profile.
+
 ```sh
 python audiobook.py frankenstein_full.txt --inspect
 python audiobook.py --list-voices

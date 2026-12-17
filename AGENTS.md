@@ -26,6 +26,9 @@ and flat output. Use `--help` for common flags and `--help-all` for all flags.
 - For a command request, give the command. Start a long render only when
   requested. Use `--inspect` to check numbering and `--import-report` to
   review source exclusions.
+- For voice cloning or excerpt selection, follow the [Qwen voice guide](docs/VOICE_CLONING.md).
+  Compare natural sentence pacing across excerpts. Start with two short
+  previews at 1.0× and leave the default narrator unchanged.
 - Repeat the exact command to resume. Preserve source files, voices, model
   weights and `.cache/audio-star-renders/`. Use `--no-fast` for older
   standard Qwen books. See [recovery](docs/USAGE.md#output-and-resume)

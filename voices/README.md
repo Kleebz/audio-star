@@ -1,5 +1,7 @@
 # Bundled narrator reference
 
+For a new narrator, follow [Voice cloning and excerpt selection](../docs/VOICE_CLONING.md).
+
 `american-literary.wav` is an original synthetic narrator generated locally
 with Qwen3-TTS 12Hz 1.7B VoiceDesign in FP32, using GPU generation and CPU
 waveform decoding. It was selected in listening tests as the default voice
