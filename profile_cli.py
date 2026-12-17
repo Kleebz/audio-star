@@ -66,9 +66,18 @@ class Profile:
 
 
 def load_profile(name):
-    # Bare names resolve only under profiles/. External files need an explicit .toml suffix.
+    # A new template must never silently change which narrator a short name selects.
     if re.fullmatch(r"[A-Za-z0-9_-]+", name):
-        path = ROOT / "profiles" / (name + ".toml")
+        profiles = ROOT / "profiles"
+        path = profiles / (name + ".toml")
+        private = profiles / "private" / path.name
+        if private.is_file():
+            if path.is_file():
+                raise ValueError(f"ambiguous profile {name!r}: specify profiles/{path.name} "
+                                 f"or profiles/private/{path.name}")
+            path = private
+        elif not path.is_file():
+            raise ValueError(f"profile {name!r} not found in profiles/ or profiles/private/")
     elif name.endswith(".toml"):
         path = Path(name).expanduser()
     else:

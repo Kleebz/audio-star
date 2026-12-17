@@ -51,7 +51,9 @@ python3 audiobook.py --profile NAME --validate --json
 Use Python 3.11 or 3.12. On Windows use `python` or `py -3.12`.
 Select a [profile](docs/HARDWARE.md) for the actual device and
 [install its dependencies](docs/INSTALL.md) in an isolated environment.
-For local changes copy a profile to `profiles/local-my-pc.toml`.
+For local changes copy a profile to `profiles/private/my-pc.toml` and use
+`--profile my-pc`. Keep voice pairs in `voices/private/`. Never put private
+settings in tracked templates or force-add ignored recordings or profiles.
 Confirm large downloads before using `--no-offline`.
 
 Validation uses a bundled sample. Report the resolved device, results,

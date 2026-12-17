@@ -25,9 +25,8 @@ out_*/
 *.flac
 *.ogg
 
-# but do commit demo audio under samples/
-!samples/*.mp3
-!samples/*.wav
+# Only the bundled demo is public. Auditions can land here by accident.
+!/samples/demo_bella.mp3
 
 # personal book files — put your test books in books/ to keep them out of git
 books/
@@ -61,7 +60,14 @@ desktop.ini
 # Optional isolated CUDA graph renderer
 .venv-qwen-fast/
 
-# Machine-specific profiles, adapters and runtime environments
-profiles/local-*.toml
+# Ignore all new profiles and sidecars, even outside profiles/private/.
+# Only reviewed, public templates belong in this list.
+/profiles/*
+!/profiles/adapter-example.toml
+!/profiles/gtx-1080-ti.toml
+!/profiles/kokoro-cpu.toml
+!/profiles/qwen-auto.toml
+
+# Machine-specific adapters and runtime environments
 adapters/local-*.py
 .venv-*/

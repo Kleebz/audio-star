@@ -31,6 +31,55 @@ def cli(*args, cwd=None):
                           capture_output=True, text=True, cwd=cwd)
 
 
+def test_private_profile_names_and_collisions(tmp_path, monkeypatch):
+    monkeypatch.setattr(profile_cli, "ROOT", tmp_path)
+    monkeypatch.delenv("AUDIOSTAR_NARRATOR", raising=False)
+    profiles = tmp_path / "profiles"
+    private = profiles / "private" / "reader.toml"
+    private.parent.mkdir(parents=True)
+    private.write_text('engine = "qwen"\n[options]\nqwen_reference = "voices/private/read.wav"')
+    expected = tmp_path / "voices/private/read.wav"
+    assert f"--qwen-reference={expected}" in load_profile("reader").flags()
+    (profiles / "local-old.toml").write_text('engine = "kokoro"')
+    assert load_profile("local-old").engine == "kokoro"
+    with pytest.raises(ValueError, match="not found"):
+        load_profile("missing")
+
+    other = profiles / private.name
+    other.write_text('engine = "kokoro"')
+    with pytest.raises(ValueError, match="ambiguous profile"):
+        load_profile("reader")
+    assert load_profile(str(private)).engine == "qwen"
+    assert load_profile(str(other)).engine == "kokoro"
+
+
+@pytest.mark.skipif(not shutil.which("git"), reason="requires Git")
+def test_bulk_git_add_excludes_personal_profiles_and_audio(tmp_path):
+    # Exercise the actual ignore rules in a disposable repo, never the user's index.
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args):
+        return subprocess.check_output(["git", "-c", "core.excludesFile=" + os.devnull, *args],
+                                       cwd=tmp_path, env=env, text=True)
+
+    git("init", "--quiet")
+    shutil.copyfile(ROOT / ".gitignore", tmp_path / ".gitignore")
+    public = {"profiles/gtx-1080-ti.toml", "profiles/kokoro-cpu.toml",
+              "profiles/qwen-auto.toml", "profiles/adapter-example.toml",
+              "voices/american-literary.wav", "samples/demo_bella.mp3"}
+    personal = {"profiles/private/reader.toml", "profiles/private/notes.txt",
+                "profiles/reader.toml", "profiles/local-reader.toml", "profiles/notes.txt",
+                "voices/private/reader.wav", "voices/private/reader.txt", "voices/reader.txt",
+                "out/audition.wav", ".cache/preview/settings.json", "samples/take.wav",
+                "samples/take.mp3"}
+    for name in public | personal:
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+    git("add", "-A")
+    assert set(git("ls-files").splitlines()) == public | {".gitignore"}
+
+
 def test_profiles_do_not_leak_qwen_defaults(tmp_path):
     for name in ("gtx-1080-ti", "kokoro-cpu", "qwen-auto", "adapter-example"):
         profile = load_profile(name)

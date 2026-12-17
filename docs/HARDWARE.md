@@ -61,9 +61,16 @@ Fish has a separate audio.cpp backend. GPU support for Whisper is independent.
 
 ## Customize a machine
 
-Copy a profile to `profiles/local-my-pc.toml` and edit the copy. Personal
-`local-*.toml`, `adapters/local-*.py` and `.venv-*/` paths are ignored by Git.
-Select the copy by its stem or pass an explicit TOML path.
+Create `profiles/private/` and copy a template to `profiles/private/my-pc.toml`.
+Edit the copy. Select it with `--profile my-pc` or an explicit TOML path.
+Short names search both `profiles/` and `profiles/private/`. If a name exists
+in both places, use the full filename with its path or rename your copy.
+Existing `profiles/local-*.toml` files still work under their original names.
+
+Git ignores new files anywhere under `profiles/` except the public templates
+listed in [the ignore rules](../.gitignore). Edits to tracked files can still
+be committed. To contribute a template, remove personal details and add its
+exact path to the public list. Keep private voices in `voices/private/`.
 
 ```toml
 engine = "kokoro"
@@ -78,10 +85,10 @@ audit = false
 ```
 
 ```sh
-./render_book.sh --profile local-my-pc --doctor
-./render_book.sh samples/book_pipeline_smoke.txt --profile local-my-pc --preflight
-./render_book.sh --profile local-my-pc --validate
-./render_book.sh "book.epub" --profile local-my-pc --bitrate 96
+./render_book.sh --profile my-pc --doctor
+./render_book.sh samples/book_pipeline_smoke.txt --profile my-pc --preflight
+./render_book.sh --profile my-pc --validate
+./render_book.sh "book.epub" --profile my-pc --bitrate 96
 ```
 
 - `environment` names a virtual environment under the checkout or `current`

@@ -75,22 +75,23 @@ take even if the reading rates differ slightly.
 
 ## 4. Reuse the chosen voice
 
-Copy your working Qwen profile (for example, `profiles/gtx-1080-ti.toml`
-on the tested machine) to `profiles/local-narrator.toml`. Under
+Create `profiles/private/` and copy your working Qwen profile (for example,
+`profiles/gtx-1080-ti.toml`) to `profiles/private/narrator.toml`. Under
 `[options]`, set `qwen_reference = "voices/private/narrator-a.wav"` and
 `speed = 1.0` or your chosen value. Replace existing keys. Remove any stale
 `qwen_reference_text` override and check that `AUDIOSTAR_NARRATOR` is unset
 because it overrides the profile's reference.
 
 ```sh
-./render_book.sh --profile local-narrator "book.epub" --preflight
-./render_book.sh --profile local-narrator "book.epub"
+./render_book.sh --profile narrator "book.epub" --preflight
+./render_book.sh --profile narrator "book.epub"
 ```
 
 Keep the WAV, transcript and settings unchanged when resuming. Store source
 timestamps and listening notes privately alongside the pair. Keep the bundled
-voice intact. Git ignores `voices/private/`, `profiles/local-*.toml`, `out/`
-and `.cache/`. Keep private clips out of `samples/`, which tracks demo audio.
+voice intact. Git ignores `voices/private/`, `profiles/private/`, `out/`
+and `.cache/`. This protects against ordinary staging. Edits to tracked
+templates and files added with `git add -f` can still be published.
 After review, discard only the unwanted audition files and their matching
 take caches. Preserve source recordings and active book checkpoints.
 

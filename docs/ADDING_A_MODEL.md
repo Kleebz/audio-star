@@ -19,7 +19,7 @@ one already exists.
 
 1. Copy [adapters/example.py](../adapters/example.py) to
    `adapters/local-reader.py` and [the example profile](../profiles/adapter-example.toml)
-   to `profiles/local-reader.toml`. Change the adapter path, model revision,
+   to `profiles/private/reader.toml` (use `--profile reader`). Change the adapter path, model revision,
    sample rate, device and environment. Install the engine and base requirements
    into that environment. Keep incompatible runtimes separate.
 2. Implement `create(config)`. Import the SDK and load one model here. Return
