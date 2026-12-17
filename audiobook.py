@@ -11,7 +11,6 @@ List voices:
 """
 from __future__ import annotations
 
-import argparse
 from contextlib import ExitStack
 import gc
 import hashlib
@@ -31,9 +30,13 @@ import tempfile
 import warnings
 from urllib.parse import unquote, urlsplit
 
+from cli_options import print_help, render_parser
+
 # Bootstrap before importing numpy, ebooklib or a speech backend. This also
 # makes the doctor usable on a fresh checkout and supports non-Bash hosts.
 if __name__ == "__main__":
+    if print_help(sys.argv[1:]):
+        raise SystemExit(0)
     options = sys.argv[1:sys.argv.index("--")] if "--" in sys.argv else sys.argv[1:]
     if any(arg.split("=")[0] in ("--profile", "--doctor", "--validate") for arg in options):
         from profile_cli import dispatch
@@ -432,96 +435,7 @@ def main() -> int:
 
 
 def run(stack, *, after_chapter=None) -> int:
-    ap = argparse.ArgumentParser(description="Local audiobook generator",
-        epilog="Use --doctor [--json], --profile NAME or --profile NAME --validate [--json].",
-        allow_abbrev=False)
-    ap.add_argument("input", nargs="?", help=".txt or .epub file")
-    ap.add_argument("--engine", choices=["kokoro", "pocket", "qwen", "vox", "fish", "adapter"], default="kokoro")
-    ap.add_argument("--adapter", type=Path, help="trusted Python file implementing create(config)")
-    ap.add_argument("--adapter-model", help="model identifier including weights and runtime revision")
-    ap.add_argument("--adapter-rate", type=int, help="adapter output sample rate in Hz")
-    ap.add_argument("--voice", help="Built-in voice (Kokoro supports blends); VoxCPM2/Fish use a reference audio file")
-    ap.add_argument("--lang", default=None,
-                    help="Kokoro language code; Pocket and Qwen default to English")
-    ap.add_argument("--speed", type=float, default=1.0)
-    ap.add_argument("--out", default="out", help="output directory")
-    ap.add_argument("--library", action=argparse.BooleanOptionalAction, default=False,
-                    help="organize finished books under OUT/library/Author/[Series/]Title")
-    ap.add_argument("--series", help="override the EPUB series name")
-    ap.add_argument("--series-number", help="series position, e.g. 2 or 2.5")
-    ap.add_argument("--preflight", action="store_true", help="estimate resources and check input without rendering")
-    ap.add_argument("--cache-dir", type=Path, help="separate working cache directory (defaults to output directory)")
-    ap.add_argument("--format", default="m4b", choices=["m4b", "mp3", "wav"])
-    ap.add_argument("--split", action="store_true", help="produce per-chapter files")
-    ap.add_argument("--bitrate", type=int, default=96, metavar="KBPS", help="compressed output bitrate (default 96)")
-    ap.add_argument("--title", help="book title for audio metadata (defaults to input filename or EPUB title)")
-    ap.add_argument("--author", help="book author for audio metadata (defaults to EPUB author, if available)")
-    cover_group = ap.add_mutually_exclusive_group()
-    cover_group.add_argument("--cover", type=Path, help="override with a local cover image")
-    cover_group.add_argument("--no-cover", action="store_true", help="do not embed the source EPUB cover")
-    ap.add_argument("--compact-cache", action="store_true",
-                    help="compact new staged Qwen caches after verification, keeping recoverable tokens")
-    ap.add_argument("--keep-cache", action=argparse.BooleanOptionalAction, default=None,
-                    help="retain completed audio for future exports without resynthesis")
-    ap.add_argument("--cached-only", action="store_true", help="export existing complete cache only; never load a TTS model")
-    ap.add_argument("--cache-status", action="store_true", help="show reusable audio/token checkpoints without rendering")
-    ap.add_argument("--no-unwrap", action="store_true", help="preserve TXT line breaks")
-    ap.add_argument("--device", default="auto", help="auto, cuda or cpu. Local adapters may define additional devices")
-    ap.add_argument("--list-voices", action="store_true")
-    ap.add_argument("--style", help="Qwen/Vox/Fish: natural-language direction for narration")
-    ap.add_argument("--qwen-dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto",
-                    help="Qwen precision (auto: BF16 on Ampere+, FP16/FP32 on older GPUs, FP32 on CPU)")
-    ap.add_argument("--qwen-decoder", choices=["auto", "cpu", "cuda", "staged"], default="auto",
-                    help="Qwen waveform decoder: CPU, simultaneous CUDA, or staged CUDA (separate token and decode passes)")
-    ap.add_argument("--fast", action=argparse.BooleanOptionalAction, default=False,
-                    help="use staged FP32 Faster-Qwen (launcher default). Use --no-fast for standard Qwen")
-    ap.add_argument("--qwen-size", choices=["1.7b", "0.6b"], default="1.7b", help="staged Qwen Base model size")
-    ap.add_argument("--reuse-cpu-cache", action="store_true",
-                    help="explicitly reuse otherwise identical cached CPU-decoded WAVs in staged Qwen renders")
-    ap.add_argument("--vox-dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto")
-    ap.add_argument("--vox-reference-text", type=Path,
-                    help="Vox: exact reference transcript, enables continuation cloning")
-    ap.add_argument("--audiocpp", type=Path, help="Fish: audio.cpp CLI path (auto-detects a local portable install)")
-    ap.add_argument("--fish-model", type=Path, help="Fish: local S2 Pro GGUF (auto-detects previously cached Q8 model)")
-    ap.add_argument("--fish-backend", choices=["vulkan", "cpu", "cuda"], default=None)
-    ap.add_argument("--fish-reference-text", type=Path, help="Fish: reference transcript; defaults to reference WAV's .txt sibling")
-    ap.add_argument("--fish-seed", type=int, default=None, help="Fish sampling seed (default 342)")
-    ap.add_argument("--qwen-reference", type=Path, help="use a synthetic/consented narrator reference WAV (Qwen Base)")
-    ap.add_argument("--qwen-reference-text", type=Path, help="exact reference transcript; defaults to reference WAV's .txt sibling")
-    ap.add_argument("--qwen-base-text-mode", choices=["full", "streaming"], default=None,
-                    help="Qwen Base: full-text or incremental text conditioning (not output streaming)")
-    ap.add_argument("--offline", action=argparse.BooleanOptionalAction, default=False,
-                    help="use only cached model/voice files")
-    ap.add_argument("--preview", nargs="?", const=120, type=int, metavar="WORDS",
-                    help="render approximately N words, ending at a sentence boundary when possible (default 120)")
-    ap.add_argument("--chapter", type=int, help="select a 1-based chapter, useful with --preview")
-    retake = ap.add_mutually_exclusive_group()
-    retake.add_argument("--regen-chapter", "--regenerate-chapter", type=int, metavar="N",
-                        help="audition a fresh take of chapter N without replacing the existing book")
-    retake.add_argument("--accept-chapter", type=int, metavar="N",
-                        help="rebuild the book with the latest completed preview of chapter N")
-    ap.add_argument("--chapter-pronunciations", type=Path, metavar="JSON",
-                    help="additional pronunciation rules for --regen-chapter only")
-    ap.add_argument("--import-report", action="store_true",
-                    help="print JSON with excluded source text and exit before synthesis")
-    ap.add_argument("--inspect", action="store_true", help="list chapters without loading a model")
-    ap.add_argument("--paragraph-pause", type=float, default=.45, metavar="SECONDS")
-    ap.add_argument("--sentence-pause", type=float, default=.15, metavar="SECONDS")
-    ap.add_argument("--chunk-chars", type=int, help="maximum characters per narration segment")
-    ap.add_argument("--continuous-context", action=argparse.BooleanOptionalAction, default=False,
-                    help="combine adjacent short paragraphs within the segment limit for context-driven prosody")
-    ap.add_argument("--pronunciations", type=Path, help="JSON object of word/phrase replacements")
-    ap.add_argument("--audit", action=argparse.BooleanOptionalAction, default=False,
-                    help="after synthesis, verify spoken words with local Whisper")
-    ap.add_argument("--audit-python", help="Python interpreter with faster-whisper installed (auto-detects .venv-audit or .venv)")
-    ap.add_argument("--audit-model", default=None, help="Whisper checkpoint for the audit (default large-v3)")
-    ap.add_argument("--audit-device", choices=("auto", "cuda", "cpu"),
-                    help="Whisper device, independent of synthesis (default auto, CUDA then CPU)")
-    ap.add_argument("--sync-text", action=argparse.BooleanOptionalAction, default=False,
-                    help="export original text with chapter and segment timestamps (JSON + WebVTT)")
-    ap.add_argument("--readalong-epub", action="store_true",
-                    help="also export a synchronized EPUB 3 with embedded audio (combined M4B only)")
-    ap.add_argument("--readalong-language", default=None, help="BCP 47 language tag for the read-along EPUB (defaults to EPUB metadata or en)")
+    ap = render_parser()
     args = ap.parse_args()
 
     if args.engine == "adapter":
@@ -767,7 +681,7 @@ def run(stack, *, after_chapter=None) -> int:
         if args.engine == "vox":
             precision = vox_precision(device, args.vox_dtype)
     except PackageNotFoundError:
-        ap.error(f"{args.engine} is not installed; see README.md for engine setup")
+        ap.error(f"{args.engine} is not installed; see docs/INSTALL.md for engine setup")
     except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         ap.error(str(exc))
 

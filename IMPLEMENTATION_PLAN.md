@@ -425,3 +425,15 @@ rendered successfully, using 839 and 640 positions respectively.
 Defer multi-voice narration, player and AI assistant work, media-server
 automation and broader model comparisons until several full books have been
 reviewed.
+
+### Future optional multi-character narration
+
+The single-narrator workflow remains the baseline. A future cast mode could
+first identify dialogue and its speaker from the surrounding book context,
+preserving the original words; then associate stable, synthetic reference
+voices with character IDs. It should support subtle delivery changes with the
+main narrator as well as separate character voices, use the narrator whenever
+speaker attribution is uncertain, and retain the same chapter caching and audit
+stages. This is deliberately separate from the initial full-book workflow;
+unreliable speaker attribution or frequent voice switching can hurt listening
+quality more than it helps.

@@ -54,3 +54,17 @@ level changes and voice consistency. Record the exact command, commit,
 profile, model revision and limitations with a sanitized report when
 proposing community verification. Run the model-free tests from the root
 with `python -m pytest -q` after installing `requirements-dev.txt`.
+
+## Model-free regression tests
+
+The model-free test suite covers text preparation, EPUB reading, paragraph
+spacing, pronunciation dictionaries, malformed audio, resumable rendering,
+chapter metadata, Qwen style routing and precision/decoder selection:
+
+```sh
+pip install -r requirements-dev.txt
+pytest tests/ -v
+```
+
+The included `samples/demo_bella.mp3` is an original Kokoro sample.
+Voice quality should be assessed through previews on your own text.

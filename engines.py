@@ -295,7 +295,7 @@ def find_fish_runtime(executable: Path | None, model: Path | None) -> tuple[str,
         bundled = Path(__file__).parent / ".cache/audiocpp-portable/audiocpp_cli"
         executable = bundled if bundled.is_file() else Path(shutil.which("audiocpp_cli") or "")
     if not executable.is_file() or not os.access(executable, os.X_OK):
-        raise ValueError("Fish Audio needs an executable --audiocpp path; see README.md")
+        raise ValueError("Fish Audio needs an executable --audiocpp path; see docs/INSTALL.md")
     if model is None:
         hub = Path(os.environ.get("HF_HUB_CACHE",
                     str(Path(os.environ.get("HF_HOME", Path.home() / ".cache/huggingface")) / "hub")))
@@ -304,7 +304,7 @@ def find_fish_runtime(executable: Path | None, model: Path | None) -> tuple[str,
                             key=lambda p: p.stat().st_mtime_ns, reverse=True)
         model = candidates[0] if candidates else None
     if model is None or not model.is_file() or model.suffix.lower() != ".gguf":
-        raise ValueError("Fish Audio needs a local --fish-model GGUF file; see README.md")
+        raise ValueError("Fish Audio needs a local --fish-model GGUF file; see docs/INSTALL.md")
     # Do not resolve the model's cache symlink: its .gguf extension determines
     # the external runtime's model format.
     return str(executable.resolve()), os.path.abspath(model)

@@ -94,3 +94,106 @@ qwen=(--engine qwen --device cuda --dtype float32 --qwen-decoder staged)
 For comparable CPU scheduling, prefix each invocation with `taskset -c 7`
 and set `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 TOKENIZERS_PARALLELISM=false`.
 The original timing harness also saved the staged token checkpoints to disk.
+
+## Release validation on the GTX 1080 Ti
+
+- Staged FP32 GPU generation and decoding verified with the bundled two-chapter
+  smoke input, both segments passing the local speech audit. On the same saved
+  tokens, standalone FP32 GPU decoding took 1.4 seconds versus 30.3 seconds on
+  CPU for 16.8 seconds of speech, with identical sample counts and waveform
+  correlation above 0.99999998 relative to the saved PCM. This measures only
+  decoding, not the total speedup of a full audiobook.
+- Real Qwen FP32 synthesis of a 372-word, two-chapter local validation anthology
+  containing the complete narrative prose of Beatrix Potter's *The Story of
+  Miss Moppet* and *The Story of a Fierce Bad Rabbit* (Project Gutenberg
+  [14848](https://www.gutenberg.org/ebooks/14848) and
+  [45265](https://www.gutenberg.org/ebooks/45265)).
+- Deliberate interruption after chapter 1, then successful restart; the
+  completed chapter's content hash and modification time remained unchanged.
+- Five synthesized segments audited: four exact normalized text matches,
+  one minor recognition disagreement, no substantial discrepancies.
+- M4B title/author, cover, audiobook media-type flag, two chapter markers and
+  synchronized text verified; MP3 split export and narrated EPUB packaging
+  reused the same recordings. EPUBCheck 5.3.0 reported zero errors/warnings.
+- The entire supplied 74,952-word *Frankenstein* source was exercised with a
+  model-free test waveform: all 29 sections and 1,034 segments were retained
+  in the M4B and text index, and re-exported without synthesis. This tests
+  novel-scale pipeline structure, not full-length neural narration quality.
+
+## Controlled model comparisons
+
+Choose one synthetic or consented reference WAV with its matching TXT transcript
+and reuse it for every candidate. The same source passage should be rendered
+without pronunciation substitution, speed changes, or other mastering.
+
+```sh
+python compare_models.py samples/narration_prose.txt samples/model_eval_dialogue.txt --engine qwen --reference path/to/reference.wav --device cuda --dtype float32 --qwen-decoder cpu
+python compare_models.py samples/narration_prose.txt samples/model_eval_dialogue.txt --engine vox --reference path/to/reference.wav --device cuda --dtype float16
+```
+
+The first passage is prose with uncommon vocabulary; the second tests dialogue,
+emotion, and narrative transitions. Add `samples/model_eval_longer.txt` for
+a longer comparison. Results remain at each model's native
+sample rate, with only boundary cleanup, and include JSON run metadata.
+Listening tests are essential: word-error estimates and average speech rate
+do not measure expressiveness.
+
+### Local listening-test results
+
+On a GTX 1080 Ti, Qwen3-TTS 1.7B Base in FP32 (GPU talker, CPU decoder) was
+preferred overall for expressive narration, particularly changes of emotion
+within dialogue. VoxCPM2 in FP16 and Fish S2 Pro in Q8 Vulkan also produced
+strong results and remain viable alternatives, not just speed-oriented
+fallbacks. Qwen's pronunciation of the rare word *Genevese* was less convincing;
+the hyphenated override corrected the sounds but made the delivery awkward.
+This isolated issue is not sufficient to disqualify an otherwise strong model.
+
+A subsequent complete 300-word letter from *Frankenstein* used the same
+selected American narrator for both Qwen FP32 and VoxCPM2 continuation mode.
+Both passed the local audit without substantial text discrepancies. Qwen's
+natural pacing (about 171 WPM) and phrasing were preferred over Vox's
+(about 152 WPM), particularly the timing of pauses. Qwen is therefore the
+primary quality-first engine for this workflow; Vox and Fish remain available.
+
+For future model releases, use these small retained benchmark inputs and the
+bundled reference instead of keeping generated audition recordings. Evaluate
+full chapters as well as short samples. Automated text checks are not a
+substitute for listening to pronunciation and delivery.
+
+For future model selection, consult external comparisons before running new
+local auditions:
+
+- [Hume's Voice Replication Leaderboard](https://www.hume.ai/blog/introducing-the-hume-voice-replication-leaderboard):
+  blind human ratings of naturalness, audio quality and speaker identity,
+  including Qwen3-TTS, VoxCPM2, Fish S2 Pro and Higgs TTS 3.
+- [Community tts-bench scores](https://5uck1ess.github.io/tts-bench/scores.html):
+  common prompts, automated quality and intelligibility scores, and listening
+  samples. Its small prompt set does not establish long-form reliability.
+- [Hugging Face Open TTS Leaderboard](https://huggingface.co/spaces/hf-audio/open_tts_leaderboard):
+  standardized intelligibility and voice-cloning comparisons with audio samples.
+- [HAW Hamburg long-form synthesis thesis](https://reposit.haw-hamburg.de/bitstream/20.500.12738/20211/1/BA_Automatisierung_der_KI-basierten_Generierung_laengerer_Audioinhalte.pdf):
+  a small German-language comparison found fewer inter-segment loudness and
+  voice-character changes with VoxCPM2 than Qwen3-TTS. Both exhibited issues
+  on unsegmented long text.
+
+External results are useful for shortlisting, but different reference voices,
+precisions, runtimes and text lengths can change the ordering.
+
+Two larger experimental candidates can also be auditioned using the
+[audio.cpp](https://github.com/0xShug0/audio.cpp) local runtime and its
+[GGUF packages](https://huggingface.co/audio-cpp/audio.cpp-gguf).
+The portable Linux Vulkan build has been tested on a GTX 1080 Ti; the
+nonportable build requires CPU instructions unavailable on some systems.
+Fish Audio S2 Pro is also integrated into the audiobook renderer; Higgs TTS 3
+remains a comparison backend due to observed long-form repetition.
+
+```sh
+python compare_models.py samples/narration_prose.txt samples/model_eval_dialogue.txt --engine fish --reference path/to/reference.wav --audiocpp path/to/audiocpp_cli --model path/to/fish-audio-s2-pro-q8_0.gguf --backend vulkan
+python compare_models.py samples/narration_prose.txt samples/model_eval_dialogue.txt --engine higgs --reference path/to/reference.wav --audiocpp path/to/audiocpp_cli --model path/to/higgs-audio-v3-tts-4b-q8_0.gguf --backend cpu
+```
+
+These candidates' weights have upstream usage restrictions distinct from
+Audio-Star's MIT code license; review the
+[Fish Audio license](https://huggingface.co/fishaudio/s2-pro) and
+[Higgs TTS 3 license](https://huggingface.co/bosonai/higgs-tts-3-4b)
+before commercial use or redistribution.

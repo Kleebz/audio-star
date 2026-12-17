@@ -1,7 +1,6 @@
 """Local-only hardware inventory. No downloads, TTS initialization or adapter imports."""
 from __future__ import annotations
 
-import argparse
 import csv
 from importlib import metadata
 import json
@@ -158,8 +157,8 @@ def inventory(python, profile=None):
 
 
 def doctor(python, profile, argv):
-    parser = argparse.ArgumentParser(description="Inspect the local machine and selected runtime")
-    parser.add_argument("--json", action="store_true")
+    from cli_options import tool_parser
+    parser = tool_parser("--doctor")
     args = parser.parse_args(argv)
     data = inventory(python, profile)
     if args.json:

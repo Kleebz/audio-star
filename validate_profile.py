@@ -1,7 +1,6 @@
 """Exercise the real CLI and checkpoints using a private, disposable sample book."""
 from __future__ import annotations
 
-import argparse
 from contextlib import ExitStack
 import hashlib
 import json
@@ -116,11 +115,8 @@ def run_check(profile, args, directory, result):
 
 
 def validate(profile, argv):
-    parser = argparse.ArgumentParser(description="Check a profile with the bundled two-chapter sample")
-    parser.add_argument("--json", action="store_true")
-    parser.add_argument("--no-offline", action="store_true", help="allow initial model downloads")
-    parser.add_argument("--no-audit", action="store_true", help="skip the profile's speech audit")
-    parser.add_argument("--repeat", type=int, default=1, help="copies of the sample in one book (1–50)")
+    from cli_options import tool_parser
+    parser = tool_parser("--validate")
     args = parser.parse_args(argv)
     if not 1 <= args.repeat <= 50:
         parser.error("--repeat must be between 1 and 50")

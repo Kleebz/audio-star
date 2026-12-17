@@ -51,7 +51,7 @@ interruption. The Kokoro CPU and test-tone runs verified restart and export
 without the optional speech audit. The test suite simulates ROCm, MPS and
 XPU diagnostics. Those devices still need real hardware and listening trials.
 
-Use the [installation instructions](../README.md#install) for your engine.
+Use the [installation instructions](INSTALL.md) for your engine.
 On a CUDA machine install a PyTorch build appropriate for that card and driver.
 The legacy Pascal wheel pins in the README apply to the maintainer's setup.
 Test standard Qwen before experimenting with graph acceleration. The built-in
