@@ -50,6 +50,7 @@ CLI flags can override individual settings.
 | `--chapter-pronunciations FILE` | off | Pronunciation JSON for the replacement chapter only |
 | `--accept-chapter N` | off | Rebuild the local book with the latest completed take |
 | `--inspect` | off | List detected chapters, no synthesis |
+| `--list-profiles [--json]` | off | List built-in and private profiles without loading speech engines |
 | `--profile NAME` | optional | Select a profile in `profiles/` or `profiles/private/`, or pass an explicit TOML path |
 | `--doctor [--json]` | off | Inspect hardware and the selected Python environment |
 | `--validate [--json]` | off | Exercise sample interruption, recovery and M4B export with a profile |

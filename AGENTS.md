@@ -19,7 +19,9 @@ local audit, synchronized text and a 64 kbps M4B.
 ./render_book.sh "book.epub" --cache-status
 ```
 
-For a named profile add `--profile NAME` to each command. On Windows use
+Discover profiles with `./render_book.sh --list-profiles --json`. Use a
+valid entry's `selector` as `--profile NAME`. Keep private names local.
+On Windows use
 `python audiobook.py --profile NAME "book.epub"`. Bare Python uses Kokoro
 and flat output. Use `--help` for common flags and `--help-all` for all flags.
 

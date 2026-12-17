@@ -14,8 +14,7 @@ def print_help(argv, *, launcher=False):
     command = "./render_book.sh" if launcher else "python3 audiobook.py"
     if "--help-all" in flags:
         render_parser(command, launcher=launcher).print_help()
-    elif "--doctor" in flags or "--validate" in flags:
-        tool = "--doctor" if "--doctor" in flags else "--validate"
+    elif tool := next((f for f in flags if f in ("--doctor", "--validate", "--list-profiles")), None):
         tool_parser(tool, command).print_help()
     else:
         example = command if launcher else command + " --profile kokoro-cpu"
@@ -27,6 +26,7 @@ Usage  {command} BOOK [options]
 {default}
 
 Common options
+  --list-profiles      List built-in and private profiles (also --json)
   --profile NAME       Choose a rendering profile or TOML file
   --doctor             Check hardware and installed packages
   --validate           Test a profile on the bundled sample
@@ -51,9 +51,12 @@ Repeat the same command to resume. See README.md for setup and downloads.""")
 
 def tool_parser(tool, command="python3 audiobook.py"):
     validate = tool == "--validate"
+    listing = tool == "--list-profiles"
+    prefix = "" if listing else "--profile NAME " if validate else "[--profile NAME] "
     parser = argparse.ArgumentParser(
-        prog=f"{command} --profile NAME {tool}" if validate else f"{command} [--profile NAME] {tool}",
-        description=("Test interruption, resume and export with the bundled sample." if validate else
+        prog=f"{command} {prefix}{tool}", allow_abbrev=False,
+        description=("List built-in and private profiles without loading speech engines." if listing else
+                     "Test interruption, resume and export with the bundled sample." if validate else
                      "Inspect this computer and the selected Python environment."))
     parser.add_argument("--json", action="store_true", help="print a machine-readable report")
     if validate:
@@ -75,10 +78,11 @@ def render_parser(command=None, *, launcher=False):
     # Profile dispatch happens before the render parser runs.
     if command:
         tools = ap.add_argument_group("Profiles and hardware")
+        tools.add_argument("--list-profiles", action="store_true", help="list built-in and private profiles")
         tools.add_argument("--profile", metavar="NAME", help="use a named profile or a TOML file")
         tools.add_argument("--doctor", action="store_true", help="inspect the selected environment without a book")
         tools.add_argument("--validate", action="store_true", help="check a profile on the bundled book")
-        tools.add_argument("--json", action="store_true", help="machine-readable --doctor or --validate output")
+        tools.add_argument("--json", action="store_true", help="machine-readable --list-profiles, --doctor or --validate output")
         tools.add_argument("--repeat", metavar="N", help="repeat the validation sample 1–50 times")
 
     ap.add_argument("input", nargs="?", help=".txt or .epub file")

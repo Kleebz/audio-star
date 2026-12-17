@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import re
@@ -11,6 +13,8 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parent
+BUILTINS = {"adapter-example", "gtx-1080-ti", "kokoro-cpu", "qwen-auto"}
+SHORT_NAME = re.compile(r"[A-Za-z0-9_-]+")
 ENGINES = {"qwen", "kokoro", "pocket", "vox", "fish", "adapter"}
 BOOLEAN = {"audit", "continuous_context", "offline", "fast", "sync_text"}
 OPTIONS = {
@@ -67,7 +71,7 @@ class Profile:
 
 def load_profile(name):
     # A new template must never silently change which narrator a short name selects.
-    if re.fullmatch(r"[A-Za-z0-9_-]+", name):
+    if SHORT_NAME.fullmatch(name):
         profiles = ROOT / "profiles"
         path = profiles / (name + ".toml")
         private = profiles / "private" / path.name
@@ -109,14 +113,55 @@ def load_profile(name):
     return Profile(path.stem, engine, environment, support, options)
 
 
+def list_profiles(as_json):
+    """Show selectors and engine names without exposing options or loading runtimes."""
+    root = ROOT / "profiles"
+    paths = [p for folder in (root, root / "private")
+             for p in sorted(folder.glob("*.toml")) if p.is_file()]
+    counts = Counter(p.stem for p in paths)
+    rows = []
+    for path in paths:
+        name = path.stem
+        builtin = path.parent == root and name in BUILTINS
+        selector = (name if counts[name] == 1 and SHORT_NAME.fullmatch(name) and not name.startswith("-")
+                    else path.relative_to(ROOT).as_posix())
+        try:
+            profile = load_profile(str(path))
+            engine = profile.engine
+            fast = engine == "qwen" and profile.options.get("fast", False)
+        except (OSError, ValueError):
+            # A broken local TOML file should neither hide other profiles nor
+            # expose potentially private configuration in a parsing error.
+            engine, fast = None, False
+        rows.append({"name": name, "selector": selector, "engine": engine, "fast": fast,
+                     "type": "built-in" if builtin else "private"})
+    if as_json:
+        print(json.dumps({"profiles": rows}, indent=2))
+    elif not rows:
+        print("No profiles found in profiles/ or profiles/private/.")
+    else:
+        width = max(len("PROFILE"), *(len(row["selector"]) for row in rows))
+        print(f"{'PROFILE':<{width}}  {'ENGINE':<11}  TYPE")
+        for row in rows:
+            engine = "Faster-Qwen" if row["fast"] else (row["engine"] or "invalid").capitalize()
+            print(f"{row['selector']:<{width}}  {engine:<11}  {row['type'].capitalize()}")
+    return 0
+
+
 def dispatch(argv):
     parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
     parser.add_argument("--profile")
     group = parser.add_mutually_exclusive_group()
+    group.add_argument("--list-profiles", action="store_true")
     group.add_argument("--doctor", action="store_true")
     group.add_argument("--validate", action="store_true")
     args, rest = parser.parse_known_args(argv)
     try:
+        if args.list_profiles:
+            from cli_options import tool_parser
+            if args.profile is not None:
+                parser.error("--list-profiles cannot be combined with --profile")
+            return list_profiles(tool_parser("--list-profiles").parse_args(rest).json)
         profile = load_profile(args.profile) if args.profile else None
         python = profile.python if profile else Path(sys.executable)
         if args.doctor:

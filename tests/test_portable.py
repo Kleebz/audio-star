@@ -53,6 +53,14 @@ def test_private_profile_names_and_collisions(tmp_path, monkeypatch):
     assert load_profile(str(other)).engine == "kokoro"
 
 
+@pytest.mark.parametrize("extra", ["book.epub", "--doctor", "--validate", "--preview", "--profile=kokoro-cpu"])
+def test_profile_listing_rejects_unrelated_options(extra, capsys):
+    with pytest.raises(SystemExit) as exc:
+        profile_cli.dispatch(["--list-profiles", extra])
+    assert exc.value.code == 2
+    assert "--list-profiles" in capsys.readouterr().err
+
+
 @pytest.mark.skipif(not shutil.which("git"), reason="requires Git")
 def test_bulk_git_add_excludes_personal_profiles_and_audio(tmp_path):
     # Exercise the actual ignore rules in a disposable repo, never the user's index.
@@ -64,9 +72,8 @@ def test_bulk_git_add_excludes_personal_profiles_and_audio(tmp_path):
 
     git("init", "--quiet")
     shutil.copyfile(ROOT / ".gitignore", tmp_path / ".gitignore")
-    public = {"profiles/gtx-1080-ti.toml", "profiles/kokoro-cpu.toml",
-              "profiles/qwen-auto.toml", "profiles/adapter-example.toml",
-              "voices/american-literary.wav", "samples/demo_bella.mp3"}
+    public = {f"profiles/{name}.toml" for name in profile_cli.BUILTINS}
+    public.update({"voices/american-literary.wav", "samples/demo_bella.mp3"})
     personal = {"profiles/private/reader.toml", "profiles/private/notes.txt",
                 "profiles/reader.toml", "profiles/local-reader.toml", "profiles/notes.txt",
                 "voices/private/reader.wav", "voices/private/reader.txt", "voices/reader.txt",

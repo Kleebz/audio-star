@@ -10,7 +10,7 @@ if [[ $# == 0 ]]; then exec python3 "$root/cli_options.py"; fi
 for arg in "$@"; do
   case "$arg" in
     --) break ;;
-    --profile|--profile=*) profile=true ;;
+    --profile|--profile=*|--list-profiles) profile=true ;;
     -h|--help|--help-all) exec python3 "$root/cli_options.py" "$@" ;;
     --doctor|--validate) tool=true ;;
   esac

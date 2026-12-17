@@ -38,7 +38,7 @@ if __name__ == "__main__":
     if print_help(sys.argv[1:]):
         raise SystemExit(0)
     options = sys.argv[1:sys.argv.index("--")] if "--" in sys.argv else sys.argv[1:]
-    if any(arg.split("=")[0] in ("--profile", "--doctor", "--validate") for arg in options):
+    if any(arg.split("=")[0] in ("--profile", "--list-profiles", "--doctor", "--validate") for arg in options):
         from profile_cli import dispatch
         raise SystemExit(dispatch(sys.argv[1:]))
 

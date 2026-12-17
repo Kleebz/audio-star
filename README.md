@@ -85,6 +85,7 @@ Both help screens work before you install the speech engine.
 ```sh
 python audiobook.py --help
 python audiobook.py --help-all
+python audiobook.py --list-profiles
 python audiobook.py --doctor
 ```
 

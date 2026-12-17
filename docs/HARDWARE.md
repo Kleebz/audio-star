@@ -33,6 +33,20 @@ your activated environment or `py -3.12` in place of `python3`.
 
 ## Profiles
 
+```sh
+./render_book.sh --list-profiles
+python3 audiobook.py --list-profiles --json
+```
+
+Use the first column as the value of `--profile` from the repository root.
+The list reads configuration files without checking installed models or devices.
+Run `--profile NAME --doctor` to check a particular environment.
+
+JSON returns a `profiles` array with `name`, `selector`, `engine`, `fast` and
+`type`. The selector includes a relative TOML path when a short name is
+ambiguous or unavailable. Skip invalid entries (`engine: null`). Both formats
+include private profile names, so review the output before sharing it.
+
 | Name | Environment | Intended path | Evidence |
 | --- | --- | --- | --- |
 | gtx-1080-ti | .venv-qwen-fast | Faster-Qwen 1.7B, staged CUDA FP32, audit | Maintainer verified on Linux GTX 1080 Ti |
