@@ -17,6 +17,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from chapter_titles import matches_heading
 from sync_text import timestamp
 
 XML = '<?xml version="1.0" encoding="UTF-8"?>\n'
@@ -46,8 +47,7 @@ def chapter_documents(chapter: dict, segments: list[dict], language: str) -> tup
         paragraphs = re.split(r"\n\s*\n", segment["text"])
         blocks = []
         for p_index, paragraph in enumerate(paragraphs):
-            is_heading = (i == 0 and p_index == 0 and
-                          paragraph.rstrip(".?!").casefold() == chapter_title.casefold())
+            is_heading = i == 0 and p_index == 0 and matches_heading(paragraph, chapter_title)
             tag = "h1" if is_heading else "p"
             blocks.append(f"<{tag}>{escaped(paragraph)}</{tag}>")
         text_blocks.append(f'<div id="{sid}">' + "".join(blocks) + "</div>")

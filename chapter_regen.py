@@ -103,6 +103,7 @@ class ChapterRetake:
                     raise ValueError("Cannot verify this legacy edition against the retained chapter WAVs.")
         self.base = digest(index)
         self.audio = data["audio"]
+        self.published_titles = [chapter["title"] for chapter in data["chapters"]]
         self.verify_book()
         others = jobs[:number - 1] + jobs[number:]
         if cache_status(others, root, rate)["missing_segments"]:

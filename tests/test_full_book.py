@@ -16,9 +16,13 @@ import audiobook
 
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"),
                     reason="FFmpeg required for packaging integration test")
-def test_full_book_m4b_and_split_reexport_without_synthesis(tmp_path, monkeypatch):
+@pytest.mark.parametrize("heading,label", [
+    ("Chapter 1", "Chapter 1"),
+    ("CHAPTER I. L’été #1 & the Key", "Chapter 1 — L’été #1 & the Key"),
+])
+def test_full_book_m4b_and_split_reexport_without_synthesis(tmp_path, monkeypatch, heading, label):
     source = tmp_path / "test_book.txt"
-    source.write_text("Chapter 1\n\nThe story begins.\n\nChapter 2\n\nThe story ends.")
+    source.write_text(f"{heading}\n\nThe story begins.\n\nChapter 2\n\nThe story ends.")
     out = tmp_path / "output"
     cache = tmp_path / "working-cache"
     calls = []
@@ -36,17 +40,18 @@ def test_full_book_m4b_and_split_reexport_without_synthesis(tmp_path, monkeypatc
     monkeypatch.setattr(sys, "argv", base + ["--keep-cache", "--bitrate", "128", "--readalong-epub"])
     assert audiobook.main() == 0
     assert len(calls) == 2
+    assert calls[0].startswith(heading + ".")
     result = out / "test_book.m4b"
     probe = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_chapters",
                                                "-show_format", "-of", "json", str(result)]))
-    assert [chapter["tags"]["title"] for chapter in probe["chapters"]] == ["Chapter 1", "Chapter 2"]
+    assert [chapter["tags"]["title"] for chapter in probe["chapters"]] == [label, "Chapter 2"]
     assert probe["format"]["tags"]["title"] == "Book #1; test"
     assert probe["format"]["tags"]["artist"] == "An Author"
     assert list(cache.glob("_chapters_test_book/*/*.wav"))
     assert not list(out.glob("_chapters_*/"))
     index = json.loads((out / "test_book.m4b.sync.json").read_text())
     assert index["audio"][0]["href"] == "test_book.m4b"
-    assert [section["title"] for section in index["chapters"]] == ["Chapter 1", "Chapter 2"]
+    assert [section["title"] for section in index["chapters"]] == [label, "Chapter 2"]
     assert index["segments"][1]["start_ms"] == index["chapters"][1]["start_ms"]
     assert (out / "test_book.m4b.vtt").read_text().startswith("WEBVTT\n")
     with ZipFile(out / "test_book.readalong.epub") as archive:
@@ -56,6 +61,10 @@ def test_full_book_m4b_and_split_reexport_without_synthesis(tmp_path, monkeypatc
         assert archive.testzip() is None
         ns = {"opf": "http://www.idpf.org/2007/opf", "smil": "http://www.w3.org/ns/SMIL", "x": "http://www.w3.org/1999/xhtml"}
         opf = ET.fromstring(archive.read("EPUB/package.opf"))
+        nav = ET.fromstring(archive.read("EPUB/nav.xhtml"))
+        assert [a.text for a in nav.findall(".//x:a", ns)] == [label, "Chapter 2"]
+        first_chapter = ET.fromstring(archive.read("EPUB/c0001.xhtml"))
+        assert [h.text for h in first_chapter.findall(".//x:h1", ns)] == [heading + "."]
         overlay_items = [item for item in opf.findall(".//opf:manifest/opf:item", ns) if item.get("media-overlay")]
         assert len(overlay_items) == 2
         for item in overlay_items:
@@ -80,6 +89,9 @@ def test_full_book_m4b_and_split_reexport_without_synthesis(tmp_path, monkeypatc
     assert audiobook.main() == 0
     tracks = sorted((out / "test_book").glob("*.mp3"))
     assert len(tracks) == 2
+    tags = json.loads(subprocess.check_output(["ffprobe", "-v", "error", "-show_format",
+                                               "-of", "json", str(tracks[0])]))
+    assert tags["format"]["tags"]["title"] == label
     assert len(calls) == 2
     assert result.is_file()
     assert list(cache.glob("_chapters_test_book/*/*.wav"))

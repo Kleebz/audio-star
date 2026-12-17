@@ -192,3 +192,80 @@ def test_missing_spine_reference_is_not_silently_ignored():
     book.spine.append(("missing", "yes"))
     with pytest.raises(ValueError, match="Missing EPUB reading-order document"):
         extract(book)
+
+
+def test_document_toc_matches_by_path_and_preserves_checkpoint_keys():
+    book = book_with(
+        ("title.xhtml", "<h1>Story</h1>"),
+        ("book/part 1.xhtml", "<p>Volume I</p><p>1. The Snare</p><p>The story begins.</p>"),
+        ("book/part2.xhtml", '<h2 id="second">CHAPTER II.</h2><p>More story.</p>'),
+        ("other/part2.xhtml", "<p>Don't guess a title from my first sentence.</p>"),
+        ("end.xhtml", "<p>Last words.</p>"),
+    )
+    original, _, version = extract(book)
+    book.toc = [epub.Link("end.xhtml", "EPILOGUE", "end"),
+                (epub.Section("Volume I"), [
+                    epub.Link("book/part2.xhtml#second", "The Hunter’s Return!", "ii"),
+                    epub.Link("./book/part%201.xhtml", "The Snare", "i")]),
+                epub.Link("https://example.org/other/part2.xhtml", "External", "offsite"),
+                epub.Link("title.xhtml", "Title Page", "title")]
+    chapters, report, new_version = extract(book)
+    assert (chapters, new_version) == (original, version)
+    assert report.as_dict(Path("book.epub"), chapters)["chapter_titles"] == [
+        "Title page", "Chapter 1 — The Snare", "Chapter 2 — The Hunter’s Return!",
+        "Chapter 4", "Epilogue"]
+
+
+def test_fragment_titles_preserve_headings_and_exclude_captions():
+    book = book_with(("many.xhtml", """
+      <h1>Preface</h1><p>Opening words.</p>
+      <h2 id="one">CHAPTER I.<br/>The Lost Key</h2><p>Once.</p>
+      <h2 id="two"><span class="caption">A dog.</span> CHAPTER II.</h2><p>Twice.</p>
+      <h2 id="three">CHAPTER III</h2><p>Final.</p>"""))
+    book.toc = [epub.Link("many.xhtml#one", "Chapter I", "one"),
+                epub.Link("many.xhtml#two", "A dog. CHAPTER II.", "two"),
+                epub.Link("many.xhtml#three", "Chapter III: The Lock", "three")]
+    chapters, report, _ = extract(book)
+    assert [report.titles[name] for name, _ in chapters] == [
+        "Preface", "Chapter 1 — The Lost Key", "Chapter 2", "Chapter 3 — The Lock"]
+    assert "A dog." in chapters[2][1]
+
+
+def test_wrapped_printed_number_requires_matching_toc_words():
+    from chapter_titles import display_title
+    label = "When the Wind Blows Across the Lake"
+    body = "Second Volume\n\n4. When the Wind Blows\n\nAcross the Lake.\n\nThe story."
+    assert display_title("", label, body=body) == "Chapter 4 — " + label
+    assert display_title("", label, body="2. When the Rain Falls\n\nStory.") == label
+    assert display_title("", label, body="4. When\n\nStory.") == label
+    assert display_title("Chapter 4", "Chapter 5 — Rain") == "Chapter 4"
+
+
+@pytest.mark.parametrize("heading,expected", [
+    ("CHAPTER XIV. The Mail", "Chapter 14 — The Mail"),
+    ("Chapter 03: The Bridge", "Chapter 3 — The Bridge"),
+    ("Part II — A River", "Part 2 — A River"),
+    ("IX. The River", "Chapter 9 — The River"),
+    ("CHAPTER XXVII", "Chapter 27"),
+    ("Chapter IIII", "Chapter IIII"),
+    ("I Am Here", "I Am Here"),
+    ("Mix", "Mix"),
+    ("1984", "1984"),
+    ("1.2 The Second", "1.2 The Second"),
+    ("PROLOGUE", "Prologue"),
+    ("Café — Où?", "Café — Où?"),
+])
+def test_chapter_labels(heading, expected):
+    from chapter_titles import display_title
+    assert display_title(heading) == expected
+
+
+def test_txt_inspect_uses_source_numbers_and_keeps_full_titles(tmp_path, monkeypatch, capsys):
+    source = tmp_path / "story.txt"
+    long = "A Letter from " + "Somewhere " * 9 + "Far Away"
+    source.write_text(f"FOREWORD\nA note.\n\nChapter IV. {long}\nThe story.\n\nChapter V\nLast.")
+    monkeypatch.setattr(sys, "argv", ["audiobook.py", str(source), "--inspect"])
+    assert audiobook.main() == 0
+    output = capsys.readouterr().out
+    assert "1. Foreword (" in output and f"2. Chapter 4 — {long} (" in output
+    assert "3. Chapter 5 (" in output

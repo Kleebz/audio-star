@@ -109,6 +109,18 @@ models or writing files. Normal library renders save the same information in
 `out/reports/*.import.json`. Reports may contain substantial excerpts, so keep
 them local. Run `--inspect` to check chapter numbers after cleanup.
 
+The number on the left in `--inspect` is the index for `--chapter`. The
+label beside it is what the player shows. For example, a preface can put
+`Chapter 1 — The Period` at index 3. The import report lists these labels
+in `chapter_titles`.
+
+Audio-Star uses source headings and matching EPUB table-of-contents links.
+It formats numbered headings consistently, retains names such as Prologue
+and Epilogue, and uses a numbered fallback for untitled EPUB sections.
+The same labels appear in M4B markers, split audio tags, synchronized JSON
+and read-along navigation. These labels leave spoken text, checkpoint names
+and split filenames unchanged. Existing books stay as they are.
+
 - TXT input uses UTF-8. Short dedications, introductions and standalone
   headings survive. Explicit paired Gutenberg markers delimit the book.
 - EPUB input follows the reading order, including supplementary text.

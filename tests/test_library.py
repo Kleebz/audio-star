@@ -118,8 +118,8 @@ def test_library_export_import_and_preview(tmp_path, monkeypatch):
     book.add_metadata("DC", "subject", "Fiction")
     book.add_metadata("OPF", "meta", None, {"name": "calibre:series", "content": "Weather"})
     book.add_metadata("OPF", "meta", None, {"name": "calibre:series_index", "content": "3.0"})
-    chapter = epub.EpubHtml(title="Story", file_name="c.xhtml")
-    chapter.content = "<h1>Storm</h1><p>The rain stopped.</p>"
+    chapter = epub.EpubHtml(title="Storm", file_name="c.xhtml")
+    chapter.content = "<h1>CHAPTER II.</h1><p>The rain stopped.</p>"
     book.add_item(chapter)
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
@@ -143,6 +143,7 @@ def test_library_export_import_and_preview(tmp_path, monkeypatch):
     run("--library", "--preview", "20")
     report = json.loads(next((out / "reports").glob("*.import.json")).read_text())
     assert report["source"] == source.name and report["chapters"] == 1
+    assert report["chapter_titles"] == ["Chapter 2 — Storm"]
     assert list((out / "previews").glob("*.m4b")) and not (out / "library").exists()
     run()
     old = out / "old_source.m4b"
@@ -167,6 +168,8 @@ def test_library_export_import_and_preview(tmp_path, monkeypatch):
     imported = organize(old, source, tmp_path / "import")
     assert digest(imported / "Rain & Snow.m4b") == saved == digest(old)
     index = json.loads((imported / "Rain & Snow.m4b.sync.json").read_text())
+    assert index["chapters"][0]["title"] == "Chapter 2 — Storm"
+    assert index["chapters"][0]["text"] == "CHAPTER II.\n\nThe rain stopped."
     assert index["segments"][0]["audio_href"] == "Rain & Snow.m4b"
     with pytest.raises(ValueError, match="Refusing to replace"):
         organize(old, source, tmp_path / "import")

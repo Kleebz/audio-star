@@ -50,6 +50,7 @@ from narration import load_pronunciations, cache_key, narration_chunks, preview_
 from library_output import check_destination, read_metadata
 from preflight import lock_paths, preflight
 from import_check import ImportReport, clean_markup, compact, heading_title, space_headings
+from chapter_titles import display_title, section_heading
 from chapter_regen import ChapterRetake, active_jobs
 from render_output import staged_exports, validate_audio, validate_companions
 from qwen_staged import compact_cache, ChapterJob, QwenGpuDecoder, cache_status, legacy_cpu_cache, prepare_audio, reuse_cpu_audio
@@ -130,6 +131,7 @@ def read_txt(path: Path, unwrap: bool = True, *, report=None) -> list[tuple[str,
     matches = list(CHAPTER_RE.finditer(text))
     if not matches:
         body = body_text(text)
+        report.titles[path.stem] = section_heading(text) or path.stem.replace("_", " ")
         return [(path.stem, body)] if body else []
     chapters = []
     intro = body_text(text[:matches[0].start()])
@@ -137,6 +139,7 @@ def read_txt(path: Path, unwrap: bool = True, *, report=None) -> list[tuple[str,
         if len(intro) <= 50:
             report.changed = True
         chapters.append(("00_intro", intro))
+        report.titles["00_intro"] = section_heading(text) or "Introduction"
     for i, m in enumerate(matches):
         title = m.group(0).strip()
         end = matches[i + 1].start() if i + 1 < len(matches) else len(text)
@@ -144,7 +147,9 @@ def read_txt(path: Path, unwrap: bool = True, *, report=None) -> list[tuple[str,
         if not body:
             report.changed = True
         spoken_title = title if title.endswith((".", "!", "?")) else title + "."
-        chapters.append((safe_name(f"{i+1:02d}_{title}"), f"{spoken_title}\n\n{body}".strip()))
+        name = safe_name(f"{i+1:02d}_{title}")
+        report.titles[name] = display_title(title)
+        chapters.append((name, f"{spoken_title}\n\n{body}".strip()))
     return chapters
 
 
@@ -189,10 +194,17 @@ def extract_epub(book, *, report=None):
     # their publisher-supplied TOC at in-document IDs. Preserve those chapters
     # instead of treating the entire document as one enormous track.
     toc_anchors = {}
+    document_titles = {}
     for entry in toc_links(book.toc):
         href = urlsplit(getattr(entry, "href", "") or "")
-        if href.path and href.fragment and not href.scheme and not href.netloc:
-            toc_anchors.setdefault(normalize_href(href.path), {})[unquote(href.fragment)] = getattr(entry, "title", "")
+        if not href.path or href.scheme or href.netloc:
+            continue
+        document = normalize_href(href.path)
+        label = getattr(entry, "title", "")
+        if href.fragment:
+            toc_anchors.setdefault(document, {})[unquote(href.fragment)] = label
+        elif label:
+            document_titles.setdefault(document, label)
     guide_types = {}
     for reference in book.guide:
         href = urlsplit(reference.get("href", "") or "")
@@ -224,6 +236,13 @@ def extract_epub(book, *, report=None):
                 if extra:
                     report.exclude(item.get_name(), "outside EPUB reading order", extra)
                     report.warnings.append(f"Text outside the reading order in {item.get_name()}. See --import-report.")
+    def append_chapter(key_title, text, heading, toc):
+        # Keep the previous filename for resumable jobs, including old "Section N" keys.
+        number = len(chapters) + 1
+        name = safe_name(f"{number:02d}_{key_title}")
+        report.titles[name] = display_title(heading, toc, body=text, fallback=f"Chapter {number}")
+        chapters.append((name, text))
+
     previous_part = None
     idx = 0
     for item in items:
@@ -257,7 +276,17 @@ def extract_epub(book, *, report=None):
                  f"Page {page_number.group(1)}" if page_number else f"Section {idx}")
         if title_tag:
             title = heading_title(title_tag, title, report)
+        display_heading = title if title_tag else ""
+        if not display_heading:
+            secondary = body.find(["h4", "h5", "h6"])
+            if secondary:
+                display_heading = secondary.get_text(" ", strip=True)
         anchors = toc_anchors.get(item_name, {})
+        toc_title = document_titles.get(item_name, "")
+        if len(anchors) == 1:
+            anchor, label = next(iter(anchors.items()))
+            if body.find(id=anchor) or body.find(attrs={"name": anchor}):
+                toc_title = label or toc_title
         markers = []
         if len(anchors) > 1:
             for tag in body.find_all(lambda element: element.get("id") in anchors or element.get("name") in anchors):
@@ -266,7 +295,11 @@ def extract_epub(book, *, report=None):
                     continue
                 marker = f"\ue000AUDIOSTAR_TOC_{len(markers)}\ue001"
                 tag.insert_before(NavigableString(f"\n\n{marker}\n\n"))
-                markers.append((anchor, marker, heading_title(tag, anchors[anchor] or title, report)))
+                key_title = heading_title(tag, anchors[anchor] or title, report)
+                heading = ""
+                if tag.name in ("h1", "h2", "h3", "h4", "h5", "h6"):
+                    heading = key_title if tag.select_one(".caption, figcaption") else tag.get_text(" ", strip=True)
+                markers.append((anchor, marker, key_title, heading))
         # Inline elements (italics, links, emphasis) stay in their sentences.
         for tag in body.find_all(["p", "h1", "h2", "h3", "h4", "h5", "h6", "li",
                                  "blockquote", "div", "section", "br", "hr"]):
@@ -296,8 +329,10 @@ def extract_epub(book, *, report=None):
         if markers:
             # The markers have been inserted in document order. Keep any
             # unanchored introduction and never discard source text.
-            parts = re.split("|".join(re.escape(marker) for _, marker, _ in markers), text)
-            section_titles = [title] + [section_title for _, _, section_title in markers]
+            parts = re.split("|".join(re.escape(marker) for _, marker, _, _ in markers), text)
+            intro_heading = display_heading if display_heading and parts[0].strip().startswith(display_heading) else ""
+            section_titles = [(title, intro_heading, toc_title)] + [
+                (key, heading, anchors[anchor]) for anchor, _, key, heading in markers]
             if part and markers[-1][0].startswith("pgepubid"):
                 previous_part = part[1], int(part[2])
             if continuation and previous_part and chapters and parts[0].strip():
@@ -305,13 +340,13 @@ def extract_epub(book, *, report=None):
                 chapters[-1] = name, prior + "\n\n" + parts[0].strip()
                 parts[0] = ""
                 version = illustrated
-            for section_title, section_text in zip(section_titles, parts):
+            for (key, heading, label), section_text in zip(section_titles, parts):
                 section_text = section_text.strip()
                 if section_text:
-                    chapters.append((safe_name(f"{len(chapters)+1:02d}_{section_title}"), section_text))
+                    append_chapter(key, section_text, heading, label)
             continue
         if text:
-            chapters.append((safe_name(f"{len(chapters)+1:02d}_{title}"), text))
+            append_chapter(title, text, display_heading or (title if page_number else ""), toc_title)
     return chapters, "source-preserving-v5" if report.changed else version
 
 
@@ -319,11 +354,6 @@ def safe_name(s: str) -> str:
     s = re.sub(r"\s+", " ", s).strip()
     s = re.sub(r"[^\w\s-]", "", s).strip().replace(" ", "_")
     return s[:80] or "chapter"
-
-
-def chapter_display_title(name: str) -> str:
-    """Turn a file-safe chapter name like '01_Chapter_1' into 'Chapter 1' for metadata."""
-    return re.sub(r"^\d+_", "", name).replace("_", " ")
 
 
 def run_ffmpeg(args: list[str]) -> None:
@@ -550,7 +580,7 @@ def run(stack, *, after_chapter=None) -> int:
         ap.error(f"chapter number must be between 1 and {len(chapters)}")
     if args.inspect:
         for i, (name, body) in enumerate(chapters, 1):
-            print(f"{i:3}. {chapter_display_title(name)} ({len(body.split()):,} words)")
+            print(f"{i:3}. {source_report.titles[name]} ({len(body.split()):,} words)")
         return 0
     book_title = args.title or path.stem.replace("_", " ")
     book_author = args.author
@@ -830,6 +860,10 @@ def run(stack, *, after_chapter=None) -> int:
                 verified_legacy = repair.base
             if args.accept_chapter:
                 active = repair.accept(jobs, preview_file)
+                if args.split:
+                    # Other tracks are copied byte-for-byte and may have legacy tags.
+                    for (name, _), label in zip(chapters, repair.published_titles):
+                        source_report.titles[name] = label
                 previous_report = out_dir / report_dir / f"{book_name}.{args.engine}.{render_key[:8]}.audit.json"
                 if not args.audit and previous_report.is_file():
                     raise ValueError("Use --audit to refresh the existing book's audit report.")
@@ -855,7 +889,8 @@ def run(stack, *, after_chapter=None) -> int:
         if folder:
             check_destination(out_dir, folder, index_name, settings["source"], audio_names, render_key,
                               verified_legacy=verified_legacy)
-        preflight(args, chapters, metadata, settings, jobs, chapters_dir, old_cache, destination, path)
+        labeled = [(source_report.titles[name], body) for name, body in chapters]
+        preflight(args, labeled, metadata, settings, jobs, chapters_dir, old_cache, destination, path)
     except (KeyError, TypeError, ValueError, OSError) as exc:
         ap.error(str(exc))
     if args.preflight:
@@ -922,7 +957,8 @@ def run(stack, *, after_chapter=None) -> int:
                 waves = job.waves()
                 paths = [wav for wav, _ in waves]
                 chunks = [chunk for _, chunk in waves]
-            print(f"[{i}/{len(chapters)}] {chapter_display_title(name)} ({len(chunks)} segments)", flush=True)
+            title = source_report.titles[name]
+            print(f"[{i}/{len(chapters)}] {title} ({len(chunks)} segments)", flush=True)
             if decoder != "staged" and not args.accept_chapter and not valid_wav(wav_path, sample_rate) and engine is None:
                 print(f"  Loading {args.engine} on {device}...", flush=True)
                 if args.engine == "qwen":
@@ -951,7 +987,7 @@ def run(stack, *, after_chapter=None) -> int:
             print(f"\n  {dur/60:.1f} minutes of audio")
             wav_paths.append(wav_path)
             durations.append(dur)
-            titles.append(chapter_display_title(name))
+            titles.append(title)
             if args.audit or args.sync_text:
                 entries = chapter_audit_entries(chunks, wav_path, segment_dir, sample_rate, titles[-1], paths=paths)
                 timed_chapters.append(entries)
@@ -1003,7 +1039,7 @@ def run(stack, *, after_chapter=None) -> int:
             if args.split:
                 split_dir = stage / book_name if full_book and not folder else stage
                 split_dir.mkdir(parents=True, exist_ok=True)
-                for index, (name, wav_path) in enumerate(zip((n for n, _ in chapters), wav_paths), 1):
+                for index, wav_path in enumerate(wav_paths, 1):
                     out_path = split_dir / (track_names[index - 1] if full_book else f"{book_name}.{args.format}")
                     if args.accept_chapter and index != args.accept_chapter:
                         shutil.copyfile(out_dir / out_path.relative_to(scratch), out_path)
@@ -1011,7 +1047,7 @@ def run(stack, *, after_chapter=None) -> int:
                         shutil.copyfile(wav_path, out_path)
                     else:
                         codec = "libmp3lame" if args.format == "mp3" else "aac"
-                        tags = ["-metadata", f"title={chapter_display_title(name)}", "-metadata", f"album={book_title}",
+                        tags = ["-metadata", f"title={titles[index - 1]}", "-metadata", f"album={book_title}",
                                 "-metadata", f"track={index}/{len(chapters)}", "-metadata", "genre=Audiobook"]
                         if book_author:
                             tags += ["-metadata", f"artist={book_author}"]

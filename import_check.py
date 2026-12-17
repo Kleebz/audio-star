@@ -23,6 +23,8 @@ class ImportReport:
     changes: Counter = field(default_factory=Counter)
     warnings: list[str] = field(default_factory=list)
     changed: bool = False  # new extraction policy affects this book's cache key
+    # Keyed by the original chapter identifier, even during one-chapter previews.
+    titles: dict[str, str] = field(default_factory=dict)
 
     def exclude(self, document, reason, text):
         self.exclusions.append({"document": document, "reason": reason, "text": text.strip()})
@@ -39,8 +41,10 @@ class ImportReport:
         return len(expected)
 
     def as_dict(self, path: Path, chapters):
+        verified = self.verify(chapters)
         return {"source": path.name, "chapters": len(chapters),
-                "verified_nonspace_characters": self.verify(chapters),
+                "chapter_titles": [self.titles[name] for name, _ in chapters],
+                "verified_nonspace_characters": verified,
                 "excluded_blocks": dict(Counter(x["reason"] for x in self.exclusions)),
                 "changes": dict(self.changes), "warnings": self.warnings, "exclusions": self.exclusions}
 
