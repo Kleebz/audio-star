@@ -76,8 +76,9 @@ filename order. Add `--preflight` to check the queue without rendering.
 ## Find your audio
 
 The launcher and included profiles save a single M4B with chapter markers
-under `out/library/Author/Title/`. Series get an extra folder. Open the M4B
-in an audiobook player or copy the author folder into your
+under `out/library/Title/`. Add `--library-layout author` to group books
+by author and series. Open the M4B in an audiobook player or copy the
+whole book folder into your
 [Audiobookshelf library](docs/USAGE.md#audiobookshelf-library).
 
 Keep the companion JSON and VTT files with the audio for synchronized text.

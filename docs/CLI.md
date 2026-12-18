@@ -77,6 +77,7 @@ CLI flags can override individual settings.
 | `--cache-status` | off | Show reusable chapters, decoded segments and token-only checkpoints without rendering |
 | `--preflight` | off | Check the input and estimate resources, then exit without rendering |
 | `--library` / `--no-library` | off (on via launcher) | Organize finished books under `OUT/library` or use the legacy flat layout |
+| `--library-layout {title,author}` | title for new books | Choose `Title/` or `Author/[Series/]Title/`. Enables library mode. Omit to reuse earlier author folders. |
 | `--series`, `--series-number` | EPUB metadata | Override series and numeric position in library mode |
 | `--out` | `out` | Parent directory for exports |
 | `--cache-dir PATH` | output dir (hidden project cache via launcher) | Working chapter/segment and audit cache directory |

@@ -46,11 +46,25 @@ class LibraryBook:
 
     @property
     def folder(self):
+        return Path("library") / self.stem
+
+    @property
+    def author_folder(self):
         path = Path("library") / component(self.author or "", "Unknown Author")
         if self.series:
             path /= component(self.series, "Series")
         prefix = f"{self.number} - " if self.number and self.series else ""
         return path / component(prefix + self.stem, "Untitled")
+
+    def output_folder(self, root: Path, layout: str | None, index_name: str) -> Path:
+        """Prefer title folders for new books and keep earlier exports in place."""
+        if layout == "author":
+            return self.author_folder
+        # The title-only path may belong to a different author. Check the
+        # specific path first. check_destination verifies the actual edition.
+        if layout is None and (root / self.author_folder / index_name).is_file():
+            return self.author_folder
+        return self.folder
 
     def write_companions(self, stage: Path, source: Path, source_hash: str, cover: bytes | None):
         if source.suffix.lower() == ".epub":
@@ -126,12 +140,16 @@ def check_destination(root: Path, folder: Path, index_name: str, source_hash: st
                       audio_names: set[str], render_key: str | None = None, *, verified_legacy=None):
     """Only update a known edition with the same source and track layout."""
     target = root
-    for part in folder.parts:
+    for depth, part in enumerate(folder.parts, 1):
         target /= part
         if target.is_symlink() or (target.exists() and not target.is_dir()):
             raise ValueError(f"Unsafe library destination: {target}")
         if target.exists() and target.stat().st_dev != root.stat().st_dev:
             raise ValueError(f"Book and staging directory must share a filesystem. Change --out: {root}")
+        if 1 < depth < len(folder.parts) and target.is_dir():
+            if any(p.is_file() and (p.suffix.lower() in {".m4b", ".mp3", ".wav", ".epub"}
+                                    or p.name == "metadata.opf") for p in target.iterdir()):
+                raise ValueError(f"Cannot put another book inside {target}. Choose another --out.")
     if not target.exists() or not any(target.iterdir()):
         return
     try:

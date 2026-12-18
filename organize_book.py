@@ -15,7 +15,7 @@ from preflight import lock_paths
 from render_output import staged_exports, validate_audio, validate_companions
 
 
-def organize(audio: Path, source: Path, out: Path) -> Path:
+def organize(audio: Path, source: Path, out: Path, *, layout: str | None = None) -> Path:
     """Leave legacy files intact. Require the exact EPUB/TXT and synced export."""
     index = audio.with_name(audio.name + ".sync.json")
     vtt = audio.with_name(audio.name + ".vtt")
@@ -31,17 +31,18 @@ def organize(audio: Path, source: Path, out: Path) -> Path:
         from ebooklib import epub
         book = epub.read_epub(str(source))
     metadata = read_metadata(book, data["title"], data.get("author"))
-    folder = out / metadata.folder
+    relative = metadata.output_folder(out, layout, metadata.stem + ".m4b.sync.json")
+    folder = out / relative
     durations = [(c["end_ms"] - c["start_ms"]) / 1000 for c in data["chapters"]]
     validate_companions(index, [audio], durations)
     with ExitStack() as stack:
         lock_paths(stack, [folder])
         if folder.exists():
             raise ValueError(f"Refusing to replace existing library item: {folder}")
-        check_destination(out, metadata.folder, index.name, data["source"]["sha256"], {audio.name})
+        check_destination(out, relative, index.name, data["source"]["sha256"], {audio.name})
         out.mkdir(parents=True, exist_ok=True)
-        scratch = stack.enter_context(staged_exports(out, metadata.folder))
-        stage = scratch / metadata.folder
+        scratch = stack.enter_context(staged_exports(out, relative))
+        stage = scratch / relative
         stage.mkdir(parents=True)
         target = stage / (metadata.stem + ".m4b")
         # Copy on write on filesystems supporting reflinks. Never share a writable inode.
@@ -75,8 +76,10 @@ if __name__ == "__main__":
     parser.add_argument("audio", type=Path)
     parser.add_argument("source", type=Path)
     parser.add_argument("--out", type=Path, default=Path("out"))
+    parser.add_argument("--library-layout", choices=("title", "author"),
+                        help="use Title folders (default) or Author/[Series/]Title")
     args = parser.parse_args()
     try:
-        print(f"Verified library copy: {organize(args.audio, args.source, args.out).resolve()}")
+        print(f"Verified library copy: {organize(args.audio, args.source, args.out, layout=args.library_layout).resolve()}")
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as exc:
         parser.error(str(exc))

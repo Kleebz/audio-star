@@ -50,7 +50,7 @@ def test_full_help_and_tool_guides_do_not_require_a_profile(fresh_checkout):
     for option in ("--profile", "--list-profiles", "--doctor", "--validate", "--json", "--repeat", "--adapter-rate",
                    "--qwen-decoder", "--no-fast", "--no-offline", "--accept-chapter", "--audit-device",
                    "--readalong-epub", "--import-report", "--cache-status",
-                   "--batch", "--continue-on-error", "--fail-fast", "--cooldown"):
+                   "--batch", "--continue-on-error", "--fail-fast", "--cooldown", "--library-layout"):
         assert option in full
     assert "--json" in fresh_checkout("--doctor", "-h")
     assert "--json" in fresh_checkout("--list-profiles", "-h")

@@ -117,8 +117,10 @@ def render_parser(command=None, *, launcher=False):
 
     group = ap.add_argument_group("Library and output")
     group.add_argument("--out", default="out", help="output directory")
-    group.add_argument("--library", action=argparse.BooleanOptionalAction, default=False,
-                       help="organize finished books under OUT/library/Author/[Series/]Title")
+    group.add_argument("--library", action=argparse.BooleanOptionalAction, default=None,
+                       help="organize finished books under OUT/library/Title")
+    group.add_argument("--library-layout", choices=("title", "author"),
+                       help="use Title folders (default for new books) or Author/[Series/]Title. Enables --library")
     group.add_argument("--series", help="override the EPUB series name")
     group.add_argument("--series-number", help="series position, e.g. 2 or 2.5")
     group.add_argument("--cache-dir", type=Path, help="separate working cache directory (defaults to output directory)")

@@ -42,7 +42,9 @@ and flat output. Use `--help` for common flags and `--help-all` for all flags.
 - To replace a chapter, append `--regen-chapter N` to the original command.
   After listening approval, replace it with `--accept-chapter N`.
   See [chapter repair](docs/USAGE.md#replace-a-chapter).
-- Profiles write to `out/library/`, `out/previews/` and `out/reports/`.
+- Profiles write to `out/library/Title/`, `out/previews/` and `out/reports/`.
+  Use `--library-layout author` for `Author/[Series/]Title/`. The default
+  also checks for existing author-organized exports before rendering.
   Keep synchronized JSON and VTT with the M4B. Reports can include book text.
   Use a separate `--out` for alternate editions.
 

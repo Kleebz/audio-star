@@ -201,6 +201,8 @@ def queue(args, books, work, output):
             if key in destinations:
                 other = destinations[key]
                 reason = f"Same output for {other['file']} and {source.name}. Separate these books."
+                if args.library and args.library_layout != "author":
+                    reason += " For different authors, try --library-layout author."
                 for conflict in (other, row):
                     conflict.update(status="failed", error=reason)
                 raise ValueError(reason)

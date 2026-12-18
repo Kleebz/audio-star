@@ -25,10 +25,12 @@ def test_series_metadata_and_portable_names():
     for key, value in [("collection-type", "series"), ("group-position", "2.5")]:
         book.add_metadata("OPF", "meta", value, {"property": key, "refines": "#s"})
     info = read_metadata(book, "L’été: A / B", "A. Writer")
-    assert info.folder == Path("library/A. Writer/Story Cycle/2.5 - L’été A B")
-    assert read_metadata(book, "Title", None, "New", "1").folder == Path("library/Unknown Author/New/1 - Title")
+    assert info.folder == Path("library/L’été A B")
+    assert info.author_folder == Path("library/A. Writer/Story Cycle/2.5 - L’été A B")
+    assert read_metadata(book, "Title", None, "New", "1").author_folder == Path("library/Unknown Author/New/1 - Title")
     unsafe = LibraryBook("../../..", "C:\\..", "../x")
     assert not unsafe.folder.is_absolute() and ".." not in unsafe.folder.parts
+    assert not unsafe.author_folder.is_absolute() and ".." not in unsafe.author_folder.parts
     assert len(LibraryBook("水" * 200, None).stem.encode()) <= 180
 
 
@@ -41,6 +43,17 @@ def test_protect_existing_book_and_unrelated_directories(tmp_path):
     (tmp_path / "library/link").symlink_to(tmp_path, target_is_directory=True)
     with pytest.raises(ValueError, match="Unsafe"):
         check_destination(tmp_path, Path("library/link/title"), "index", "test", set())
+    with pytest.raises(ValueError, match="inside"):
+        check_destination(tmp_path, folder / "Nested", "index", "test", set())
+
+
+def test_explicit_title_overrides_existing_author_layout(tmp_path):
+    book = LibraryBook("Story", "A Writer")
+    index = "Story.m4b.sync.json"
+    (tmp_path / book.author_folder).mkdir(parents=True)
+    (tmp_path / book.author_folder / index).touch()
+    assert book.output_folder(tmp_path, None, index) == book.author_folder
+    assert book.output_folder(tmp_path, "title", index) == Path("library/Story")
 
 
 def test_atomic_publication_and_failure(tmp_path):
@@ -98,7 +111,7 @@ def test_preflight_without_writing_or_loading_tts(tmp_path, monkeypatch, capsys)
         "--split", "--out", str(out), "--author", "Writer", "--title", "Novel"])
     assert audiobook.main() == 0
     log = capsys.readouterr().out
-    assert "library/Writer/Novel" in log and "GTX 1080 Ti" in log and "low free VRAM" in log
+    assert "library/Novel" in log and "GTX 1080 Ti" in log and "low free VRAM" in log
     assert "Disk at" in log and not out.exists()
 
 
@@ -149,7 +162,7 @@ def test_library_export_import_and_preview(tmp_path, monkeypatch):
     old = out / "old_source.m4b"
     saved = digest(old)
     run("--library", "--cached-only")
-    folder = out / "library/A Writer/Weather/3 - Rain & Snow"
+    folder = out / "library/Rain & Snow"
     assert {p.name for p in folder.iterdir()} == {
         "Rain & Snow" + ext for ext in [".m4b", ".m4b.vtt", ".m4b.sync.json", ".epub"]
     } | {"cover.jpg", "metadata.opf"}
@@ -162,10 +175,16 @@ def test_library_export_import_and_preview(tmp_path, monkeypatch):
     with pytest.raises(SystemExit):
         run("--library", "--no-sync-text")
     opf = ET.parse(folder / "metadata.opf")
+    assert opf.findtext(".//{*}creator") == "A Writer"
+    assert opf.find(".//{*}meta[@name='calibre:series']").get("content") == "Weather"
+    assert opf.find(".//{*}meta[@name='calibre:series_index']").get("content") == "3"
     assert opf.findtext(".//{*}publisher") == "Test Press"
     assert opf.findtext(".//{*}subject") == "Fiction"
     assert "9781234567890" in [node.text for node in opf.findall(".//{*}identifier")]
     imported = organize(old, source, tmp_path / "import")
+    assert imported == tmp_path / "import/library/Rain & Snow"
+    assert organize(old, source, tmp_path / "grouped", layout="author") == (
+        tmp_path / "grouped/library/A Writer/Weather/3 - Rain & Snow")
     assert digest(imported / "Rain & Snow.m4b") == saved == digest(old)
     index = json.loads((imported / "Rain & Snow.m4b.sync.json").read_text())
     assert index["chapters"][0]["title"] == "Chapter 2 — Storm"
@@ -175,5 +194,5 @@ def test_library_export_import_and_preview(tmp_path, monkeypatch):
         organize(old, source, tmp_path / "import")
     with pytest.raises(ValueError, match="Source checksum"):
         organize(old, cover, tmp_path / "import2")
-    run("--library", "--cached-only", "--format", "mp3", "--split", "--out", str(tmp_path / "tracks"))
+    run("--library-layout", "author", "--cached-only", "--format", "mp3", "--split", "--out", str(tmp_path / "tracks"))
     assert len(list((tmp_path / "tracks/library/A Writer/Weather/3 - Rain & Snow").glob("*.mp3"))) == 1

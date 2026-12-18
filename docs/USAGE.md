@@ -277,24 +277,39 @@ Only finished books belong in the scanned directory.
 ```text
 out/
   library/
-    Mary Shelley/
-      Frankenstein/
-        Frankenstein.m4b
-        Frankenstein.epub
-        Frankenstein.m4b.sync.json
-        Frankenstein.m4b.vtt
-        metadata.opf
-        cover.jpg
+    Frankenstein/
+      Frankenstein.m4b
+      Frankenstein.epub
+      Frankenstein.m4b.sync.json
+      Frankenstein.m4b.vtt
+      metadata.opf
+      cover.jpg
   previews/
   reports/
 ```
 
+New books get one folder named for the title. To group by author instead,
+add `--library-layout author` to a single book, a batch or `organize_book.py`.
+This creates `Author/Title/` or `Author/Series/2 - Title/` when series data
+is available. Missing authors use `Unknown Author` in that layout.
+
+```sh
+./render_book.sh book.epub
+./render_book.sh --batch "Books" --library-layout author
+```
+
+Without an explicit layout, Audio-Star checks for a previous synchronized
+export under the author before creating a new title folder. Existing books
+stay in place. Use `--library-layout title` to request the title path
+explicitly. If two authors have books with the same title, use the author
+layout or separate output roots. Audio-Star refuses conflicting destinations.
+
 EPUB input includes a byte-for-byte copy of the source. Cover JPEGs are
 included when available. The OPF carries title and available author, date,
-publisher, ISBN, language, subject, description and series metadata. Series
-use `Author/Series/2 - Title`. Calibre series fields and explicitly marked
+publisher, ISBN, language, subject, description and series metadata in
+both layouts. Calibre series fields and explicitly marked
 EPUB 3 series are recognized. Use `--title`, `--author`, `--series` and
-`--series-number` for overrides. Missing authors use `Unknown Author`.
+`--series-number` for overrides.
 Split audio tracks go directly in the title folder. Previews and single
 chapters stay in `previews/`, audit reports in `reports/`.
 

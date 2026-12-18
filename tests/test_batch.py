@@ -102,13 +102,10 @@ def test_batch_preflight_interrupt_resume_and_skip(batch, tmp_path):
     assert first.read_bytes() == b"corrupt"
 
 
-def test_errors_and_epub(batch, tmp_path):
-    books, out, cache, run = batch
-    bad = books / "A.txt"
-    bad.write_text("")
-    (books / "B.txt").write_text("Please fail this book.")
+def write_epub(path, author):
     book = epub.EpubBook()
-    book.set_identifier("batch")
+    book.set_identifier(path.stem)
+    book.add_author(author)
     book.set_title("Storm")
     book.set_language("en")
     page = epub.EpubHtml(title="Rain", file_name="page.xhtml")
@@ -117,14 +114,22 @@ def test_errors_and_epub(batch, tmp_path):
     book.add_item(epub.EpubNcx())
     book.add_item(epub.EpubNav())
     book.spine = book.toc = [page]
-    epub.write_epub(str(books / "C.epub"), book)
+    epub.write_epub(str(path), book)
+
+
+def test_errors_and_epub(batch, tmp_path):
+    books, out, cache, run = batch
+    bad = books / "A.txt"
+    bad.write_text("")
+    (books / "B.txt").write_text("Please fail this book.")
+    write_epub(books / "C.epub", "A Writer")
     calls = tmp_path / "calls"
     assert "failed: A.txt" in run("--fail-fast", code=1)
     assert not calls.exists()
     log = run(code=1)
     assert "failed: A.txt" in log and "failed: B.txt" in log and "completed: C.epub" in log
     assert "synthetic failure" in log.split("Batch summary")[-1]
-    assert next(out.rglob("*.m4b")).name == "Storm.m4b"
+    assert next(out.rglob("*.m4b")) == out / "library/Storm/Storm.m4b"
     assert next(out.rglob("Storm.epub")).read_bytes() == (books / "C.epub").read_bytes()
 
 
@@ -144,11 +149,31 @@ def test_batch_preserves_other_titles_and_refuses_existing_edition(batch, tmp_pa
     old.write_bytes(b"earlier edition")
     for name in ("Existing", "First", "Second", "Third"):
         (books / f"{name}.txt").write_text(f"A tale called {name}.")
-    log = run("--author", "An Author", code=1)
+    log = run("--library-layout", "author", "--author", "An Author", code=1)
     assert "failed: Existing.txt" in log
     assert old.read_bytes() == b"earlier edition"
     assert "Existing" not in (tmp_path / "calls").read_text()
     assert sorted(p.stem for p in author.glob("*/*.m4b")) == ["Existing", "First", "Second", "Third"]
+
+
+def test_same_title_can_use_author_layout_and_resume_without_moving_books(batch, tmp_path):
+    books, out, cache, run = batch
+    for name in ("One", "Two"):
+        write_epub(books / f"{name}.epub", name)
+    assert "--library-layout author" in run(code=2)
+    assert not (tmp_path / "calls").exists()
+    run("--library-layout", "author")
+    for name in ("One", "Two"):
+        assert (out / "library" / name / "Storm/Storm.m4b").is_file()
+    (books / "New.txt").write_text("New book.")
+    log = run()
+    assert "skipped: One.epub" in log and "skipped: Two.epub" in log
+    assert (out / "library/New/New.m4b").is_file()
+    assert not (out / "library/Storm").exists()
+    # A title-only export by one author can coexist with an older nested one.
+    (out / "library/One/Storm").rename(out / "library/Storm")
+    log = run("--preflight")
+    assert "skipped: One.epub" in log and "skipped: Two.epub" in log
 
 
 def test_flat_batch_protects_existing_companions_without_index(batch, tmp_path):

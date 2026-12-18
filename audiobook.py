@@ -467,6 +467,10 @@ def main() -> int:
 def run(stack, *, after_chapter=None, batch_job=None) -> int:
     ap = render_parser()
     args = ap.parse_args()
+    if args.library_layout:
+        if args.library is False:
+            ap.error("--library-layout cannot be combined with --no-library")
+        args.library = True
     if batch_job is not None:
         args.input = batch_job.source
         args.sync_text = True
@@ -805,11 +809,12 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
                 text_mode = "streaming"
                 print("Using existing Faster-Qwen streaming cache. Use --qwen-base-text-mode full for a new render.")
     full_book = args.preview is None and args.chapter is None
-    folder = metadata.folder if args.library and full_book else None
+    library_book = args.library and full_book
+    export_name = metadata.stem if library_book else book_name
+    index_name = f"{export_name}.{args.format}{'.split' if args.split else ''}.sync.json"
+    folder = metadata.output_folder(out_dir, args.library_layout, index_name) if library_book else None
     relative = folder or (Path("previews") if args.library else Path())
     destination = out_dir / relative
-    export_name = metadata.stem if folder else book_name
-    index_name = f"{export_name}.{args.format}{'.split' if args.split else ''}.sync.json"
     report_dir = Path("reports") if args.library else Path()
     if chapters_dir.is_symlink() or chapters_dir.parent.is_symlink():
         ap.error("choose a cache root without symlinks inside the book cache")
