@@ -42,6 +42,7 @@ if __name__ == "__main__":
         from profile_cli import dispatch
         raise SystemExit(dispatch(sys.argv[1:]))
 
+import environments
 from engines import (DEFAULT_VOICES, KOKORO_VOICES, POCKET_VOICES, QWEN_SMALL_MODEL,
                      QWEN_VOICES, QWEN_STYLE, QWEN_MODEL, QWEN_BASE_MODEL, VOX_MODEL, engine_version, load_engine, engine_sample_rate,
                      resolve_device, qwen_precision, qwen_decoder_device, vox_precision, tempo_filter,
@@ -561,8 +562,8 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
         ap.error(f"--chunk-chars must be between 32 and {max_chars}")
     if args.preview is not None and args.preview <= 0:
         ap.error("--preview must be a positive word count")
-    if (args.audit_python or args.audit_model or args.audit_device) and not args.audit:
-        ap.error("--audit-python, --audit-model and --audit-device require --audit")
+    if (args.audit_python or args.audit_model or args.audit_device or args.audit_language) and not args.audit:
+        ap.error("--audit-python, --audit-model, --audit-language and --audit-device require --audit")
 
     path = Path(args.input)
     if not path.is_file():
@@ -656,7 +657,11 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
     if args.offline:
         os.environ["HF_HUB_OFFLINE"] = "1"
         os.environ["TRANSFORMERS_OFFLINE"] = "1"
+    checking = args.audit or args.audio_checks
+    report_suffix = "audit.json" if args.audit else "checks.json"
     audit_python = None
+    if args.audio_checks and not args.audit and not find_spec("scipy"):
+        ap.error("Audio checks need scipy in the render environment. See docs/INSTALL.md.")
     if args.audit:
         root = Path(__file__).resolve().parent
         local_python = next((p for p in (root / ".venv-audit" / "bin" / "python", root / ".venv" / "bin" / "python") if p.is_file()),
@@ -905,15 +910,39 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
         # Chapter acceptance may enable a read-along export. Record the effective
         # export options separately so they never invalidate speech checkpoints.
         if render_key:
-            export_key = cache_key({
+            export_settings = {
                 "format": args.format, "split": args.split, "bitrate": args.bitrate,
                 "title": book_title, "author": book_author,
                 "cover": hashlib.sha256(cover_data).hexdigest() if cover_data else None,
                 "readalong": args.readalong_language if args.readalong_epub else None,
-                "audit": (args.audit_model or "large-v3") if args.audit else None,
-            })
+                **({"audit_language": args.audit_language} if args.audit_language else {}),
+                "audit": (args.audit_model or "large-v3") if args.audit else
+                         ("audio-checks" if args.audio_checks else None),
+            }
+            export_key = cache_key(export_settings)
+        # A private sidecar keeps legacy cache keys and published sync files stable.
+        environment = environments.receipt(settings, audit_python, args)
+        saved_environment = book_cache / "runtime.json"
+        if saved_environment.exists():
+            saved = environments.read(saved_environment)
+            if args.cached_only:
+                environment["synthesis"] = saved["synthesis"]
+            else:
+                environments.compatible(saved, environment)
         if batch_job is not None:
-            audit_path = out_dir / report_dir / f"{book_name}.{args.engine}.{render_key[:8]}.audit.json"
+            batch_job.result["environment"] = environment
+            if batch_job.planned and batch_job.planned.get("environment", environment) != environment:
+                raise ValueError("Environment changed after preflight. Restore the saved runtime.")
+            report_base = f"{book_name}.{args.engine}.{render_key[:8]}"
+            audit_path = out_dir / report_dir / f"{report_base}.{report_suffix}"
+            # A previous full default audit already included the acoustic checks.
+            # Preserve the actual edition key when skipping that publication.
+            index = destination / index_name
+            if args.audio_checks and not args.audit and index.is_file() and not index.is_symlink():
+                full_key = cache_key({**export_settings, "audit": "large-v3"})
+                if environments.read(index)["source"].get("export_key") == full_key:
+                    export_key = full_key
+                    audit_path = out_dir / report_dir / f"{report_base}.audit.json"
             if batch_job.check(args, destination / index_name, audio_names, settings["source"],
                                render_key, export_key, export_name, audit_path, bool(cover_data)):
                 return 0
@@ -952,6 +981,8 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
     if compact and is_new and old_cache is None:
         compact_marker.touch()
     compact = compact and compact_marker.exists()
+    if not args.cached_only and not args.regen_chapter:
+        environments.save(saved_environment, environment)
     if chapter_number is None:
         (chapters_dir / "settings.json").write_text(json.dumps(settings, indent=2), encoding="utf-8")
     work_dir = repair.job.target.parent if args.accept_chapter else chapters_dir
@@ -1018,32 +1049,39 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
             wav_paths.append(wav_path)
             durations.append(dur)
             titles.append(title)
-            if args.audit or args.sync_text:
+            if checking or args.sync_text:
                 entries = chapter_audit_entries(chunks, wav_path, segment_dir, sample_rate, titles[-1], paths=paths)
                 timed_chapters.append(entries)
-                if args.audit:
+                if checking:
                     audit_entries.extend(entries)
 
-        if args.audit:
-            # The verification stage has a separate runtime. Release the TTS
-            # model first so VRAM and host RAM are available to later stages.
+        if checking:
+            # Release the TTS model before either kind of audio check.
             engine = None
             gc.collect()
             torch = sys.modules.get("torch")
             if torch is not None and torch.cuda.is_available():
                 torch.cuda.empty_cache()
-            manifest = work_dir / "audit-manifest.json"
-            manifest.write_text(json.dumps(audit_entries, ensure_ascii=False, indent=2), encoding="utf-8")
-            report_path = work_dir / f"{book_name}.{args.engine}.{cache_key(settings)[:8]}.audit.json"
-            command = [audit_python, str(Path(__file__).with_name("audit_audio.py").resolve()),
-                       "--manifest", str(manifest), "--out", str(report_path),
-                       "--model", args.audit_model or "large-v3", "--cache", str(book_cache / "audit-cache"),
-                       "--device", args.audit_device or "auto"]
-            if args.offline:
-                command.append("--offline")
-            print("\nVerifying generated speech (local transcription, not pronunciation scoring)...", flush=True)
-            subprocess.run(command, check=True)
-            report = json.loads(report_path.read_text(encoding="utf-8"))
+            report_path = work_dir / f"{book_name}.{args.engine}.{cache_key(settings)[:8]}.{report_suffix}"
+            if args.audit:
+                manifest = work_dir / "audit-manifest.json"
+                manifest.write_text(json.dumps(audit_entries, ensure_ascii=False, indent=2), encoding="utf-8")
+                command = [audit_python, str(Path(__file__).with_name("audit_audio.py").resolve()),
+                           "--manifest", str(manifest), "--out", str(report_path),
+                           "--model", args.audit_model or "large-v3", "--cache", str(book_cache / "audit-cache"),
+                           "--device", args.audit_device or "auto"]
+                if args.audit_language:
+                    command.extend(["--language", args.audit_language])
+                if args.offline:
+                    command.append("--offline")
+                print("\nVerifying generated speech (local transcription, not pronunciation scoring)...", flush=True)
+                subprocess.run(command, check=True)
+                report = json.loads(report_path.read_text(encoding="utf-8"))
+            else:
+                from audit_audio import audio_checks
+                print("Checking audio for replays, silence and volume changes...", flush=True)
+                report = audio_checks(audit_entries, show_progress=True)
+                environments.save(report_path, report)
             audit_summary = report["summary"]
             warnings_to_hear = report.get("listening_warnings", [])
             if warnings_to_hear:
@@ -1055,14 +1093,18 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
                     print(f"  {cue['chapter']} at {cue['start_seconds']:.1f}s — {detail}")
             if audit_summary["review"]:
                 needs_review = True
-                print(f"Warning: {audit_summary['review']} segment(s) have possible text discrepancies or repeated audio. "
+                issue = "text discrepancies or repeated audio" if args.audit else "repeated audio"
+                print(f"Warning: {audit_summary['review']} segment(s) have possible {issue}. "
                       f"The audio will be kept; review the timestamps in {report_path.name}.", file=sys.stderr, flush=True)
 
         print(f"\nEncoding {args.format} output...")
         with ExitStack() as publication, staged_exports(out_dir, folder) as scratch:
             stage = scratch / relative
             stage.mkdir(parents=True, exist_ok=True)
-            if args.audit:
+            if args.library and full_book:
+                environments.save(scratch / report_dir / f"{book_name}.{render_key or book_cache.name}.runtime.json",
+                                  {**environment, "source_sha256": settings["source"], "render_key": render_key})
+            if checking:
                 (scratch / report_dir).mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(report_path, scratch / report_dir / report_path.name)
             encoded_paths = []
@@ -1148,8 +1190,8 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
                 print(shlex.join([sys.executable, *sys.argv]), file=sys.stderr)
         return 1
 
-    if args.audit:
-        print(f"Audit report: {out_dir / report_dir / report_path.name}")
+    if checking:
+        print(f"Audio report: {out_dir / report_dir / report_path.name}")
     if compact and not needs_review:
         try:
             freed = compact_cache(jobs, sample_rate)
@@ -1171,7 +1213,7 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
     print(f"Output: {destination.resolve()}")
     if batch_job is not None:
         batch_job.result["status"] = "completed"
-        if args.audit:
+        if checking:
             batch_job.audit_result(report)
     return 0
 

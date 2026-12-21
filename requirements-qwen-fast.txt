@@ -1,4 +1,5 @@
 -r requirements-base.txt
+scipy>=1.10
 # Install the matching PyTorch and torchaudio CUDA wheels first.
 faster-qwen3-tts==0.5.4
 qwen-tts-hf==0.1.1.post1

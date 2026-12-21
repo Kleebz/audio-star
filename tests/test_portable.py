@@ -92,6 +92,8 @@ def test_profiles_do_not_leak_qwen_defaults(tmp_path):
         profile = load_profile(name)
         flags = profile.flags()
         assert "--library" in flags and "--sync-text" in flags and "--offline" in flags
+        if profile.engine == "qwen":
+            assert "--audio-checks" in flags and "--audit" not in flags
         if name == "gtx-1080-ti":
             assert "--compact-cache" in flags and "--device=cuda" in flags and "--fast" in flags
             assert "--qwen-decoder=staged" in flags and "--qwen-dtype=float32" in flags

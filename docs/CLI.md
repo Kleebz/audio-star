@@ -41,7 +41,10 @@ CLI flags can override individual settings.
 | `--chunk-chars` | engine-specific | 32–400 chars (Kokoro/Pocket), up to 800 Qwen/Vox/Fish; defaults 320/400/550/550/550 |
 | `--continuous-context` | off | Group short adjacent paragraphs/heading within a segment for contextual delivery; experiment with Qwen/Vox |
 | `--pronunciations` | — | JSON pronunciation overrides |
-| `--audit` | off | Verify synthesized words locally using speech recognition |
+| `--audio-checks` | on in the launcher and built-in Qwen profiles | Check replay, long pauses and volume without transcription |
+| `--audit` | off | Add local Whisper transcription and include acoustic checks |
+| `--audit-language en` | automatic | Assume English for a full Whisper audit |
+| `./render_book.sh --audit-book FILE.m4b` | separate diagnostic | Check an existing M4B with its sync JSON. Add `--chapter N` to limit the check |
 | `--audit-python` | auto | Python runtime with audio audit requirements (checks current, `.venv-audit`, or `.venv`) |
 | `--audit-model` | `large-v3` | Faster-Whisper checkpoint used for verification |
 | `--audit-device` | `auto` | Try CUDA then CPU for Whisper, or require `cuda` or `cpu` |

@@ -29,7 +29,7 @@ your activated environment or `py -3.12` in place of `python3`.
   files may still be missing. No network calls are needed for diagnostics.
 - Investigate `issues` even when the command exits successfully. A missing
   environment produces a null runtime. Use preflight and validation to check
-  full dependencies including the separate audit environment.
+  dependencies, including the separate verifier if Whisper is enabled.
 
 ## Profiles
 
@@ -49,9 +49,9 @@ include private profile names, so review the output before sharing it.
 
 | Name | Environment | Intended path | Evidence |
 | --- | --- | --- | --- |
-| gtx-1080-ti | .venv-qwen-fast | Faster-Qwen 1.7B, staged CUDA FP32, audit | Maintainer verified on Linux GTX 1080 Ti |
+| gtx-1080-ti | .venv-qwen-fast | Faster-Qwen 1.7B, staged CUDA FP32, audio checks | Maintainer verified on Linux GTX 1080 Ti |
 | kokoro-cpu | .venv | Kokoro af_heart, CPU, no audit | Two-chapter smoke test on Linux Ryzen 3900X |
-| qwen-auto | .venv-qwen | Standard Qwen, auto device and precision, audit | Two-chapter smoke test on Linux GTX 1080 Ti, CUDA FP16 |
+| qwen-auto | .venv-qwen | Standard Qwen, auto device and precision, audio checks | Two-chapter smoke test on Linux GTX 1080 Ti, CUDA FP16 |
 | adapter-example | .venv | Synthetic tone, CPU, no weights | Pipeline exercise only |
 
 The support label applies to the documented combination. **Maintainer verified**
@@ -111,7 +111,7 @@ audit = false
   always start at the checkout root, including when the TOML lives elsewhere.
   CLI paths start at the calling directory. Review profiles and adapter code
   before use. A profile can select a local Python executable or adapter.
-- Options mirror CLI names with underscores. Use true/false for `audit`,
+- Options mirror CLI names with underscores. Use true/false for `audio_checks`, `audit`,
   `continuous_context`, `fast`, `sync_text` and `offline`. See `OPTIONS` in
   [profile_cli.py](../profile_cli.py) for the full allowlist. Unknown keys fail.
   Use a separate environment and profile when switching engines or Qwen runtimes.

@@ -140,6 +140,10 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
     print(f"  Audio: ~{seconds / 60:.1f} min at {170 * args.speed:g} WPM, ~{human_size(audio)} {args.format.upper()}")
     print(f"  Segments: {status['audio_segments']} audio, {status['token_only_segments']} token-only, "
           f"{status['missing_segments']} need synthesis")
+    if args.audit:
+        print("  Checks: audio plus Whisper transcription")
+    elif args.audio_checks:
+        print("  Checks: replay, silence and volume only")
     if args.fast:
         print(f"  Faster-Qwen text mode: {settings['text_mode']}")
     card = gpu_name() if staged and settings["device"] == "cuda" else None

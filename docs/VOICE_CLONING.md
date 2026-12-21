@@ -6,7 +6,7 @@ There is no training step. Choose the delivery once per narrator, then reuse
 the same pair across books.
 
 Use your own or explicitly consented recordings, or a [synthetic narrator](INSTALL.md#design-your-own-audiobook-narrator).
-These commands assume the [Faster-Qwen launcher and audit setup](INSTALL.md#faster-qwen-on-the-gtx-1080-ti)
+These commands assume the [Faster-Qwen launcher setup](INSTALL.md#faster-qwen-on-the-gtx-1080-ti)
 and cached models. Run them from the repository root.
 
 ## 1. Find the narrator's usual cadence

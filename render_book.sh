@@ -3,18 +3,29 @@
 # override these defaults (e.g. --preview, --split, --format mp3, --out).
 set -euo pipefail
 root="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+if [[ ${1:-} == --audit-book ]]; then
+  shift
+  for verifier in "$root/.venv-audit/bin/python" "$root/.venv/bin/python" python3; do
+    if [[ -x "$verifier" || "$verifier" == python3 ]]; then
+      exec "$verifier" "$root/audit_book.py" "$@"
+    fi
+  done
+fi
 # Profile selection must happen before the Qwen-only defaults are applied.
 tool=false
 profile=false
+job=false
 if [[ $# == 0 ]]; then exec python3 "$root/cli_options.py"; fi
 for arg in "$@"; do
   case "$arg" in
     --) break ;;
+    --job|--job=*) job=true ;;
     --profile|--profile=*|--list-profiles) profile=true ;;
     -h|--help|--help-all) exec python3 "$root/cli_options.py" "$@" ;;
     --doctor|--validate) tool=true ;;
   esac
 done
+if [[ "$job" == true ]]; then exec python3 "$root/environments.py" "$@"; fi
 if [[ "$profile" == true ]]; then exec python3 "$root/profile_cli.py" "$@"; fi
 if [[ "$tool" == true ]]; then
   exec python3 "$root/profile_cli.py" --profile gtx-1080-ti "$@"
@@ -63,5 +74,5 @@ exec "$python" "$root/audiobook.py" \
   --engine qwen --qwen-reference "$narrator" \
   --device cuda --qwen-dtype float32 --qwen-decoder staged \
   --continuous-context \
-  --library --format m4b --bitrate 64 --audit --sync-text --compact-cache --offline \
+  --library --format m4b --bitrate 64 --audio-checks --sync-text --compact-cache --offline \
   --out "$root/out" --cache-dir "$root/.cache/audio-star-renders" "$@"

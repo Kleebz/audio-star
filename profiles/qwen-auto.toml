@@ -9,4 +9,4 @@ qwen_dtype = "auto"
 qwen_decoder = "auto"
 qwen_reference = "voices/american-literary.wav"
 continuous_context = true
-audit = true
+audio_checks = true

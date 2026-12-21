@@ -144,6 +144,38 @@ def listening_warnings(measurements):
     return warnings
 
 
+def check_clip(entry, path, result, measurements):
+    """Apply the same acoustic tests with or without a transcript."""
+    if entry.get("duration_seconds", 0) > 90:
+        return
+    audio = load_audio(path)
+    repeat = repeated_audio(audio)
+    measurements.append((entry, *listening_metrics(audio)))
+    if repeat:
+        result["possible_replay"] = repeat
+        result["status"] = "review"
+
+
+def audio_checks(entries, *, show_progress=False):
+    """Check WAVs in the rendering runtime without opening a transcript cache."""
+    results, measurements = [], []
+    for i, entry in enumerate(entries, 1):
+        result = dict(chapter=entry.get("chapter"), segment=entry.get("segment"),
+                      start_seconds=entry.get("start_seconds", 0), duration_seconds=entry["duration_seconds"],
+                      status="skipped")
+        if 3 <= entry["duration_seconds"] <= 90:
+            result["status"] = "checked"
+            check_clip(entry, Path(entry["audio"]), result, measurements)
+        results.append(result)
+        if show_progress and (i == 1 or i % 50 == 0 or i == len(entries)):
+            print(f"  Audio checks {i}/{len(entries)}", flush=True)
+    counts = Counter(r["status"] for r in results)
+    return dict(mode="audio-checks", transcribed=0, restored=0,
+                summary={k: counts[k] for k in ("checked", "skipped", "review")},
+                listening_warnings=listening_warnings(measurements), segments=results,
+                limitations="Acoustic checks only. Words, pronunciation and acting are unverified.")
+
+
 def checkpoint(path: Path, cache: Path | None, model_key: str,
                device: str) -> tuple[Path | None, str | None, str]:
     """Reuse standard transcripts across devices, including original CPU v1."""
@@ -204,13 +236,8 @@ def audit(entries: list[dict], transcribe, on_progress=lambda done, total, statu
                 elapsed += time.monotonic() - started
         result = {**entry, "heard": heard, **compare_text(entry["expected"], heard),
                   "transcript_device": backend, "cached": cached}
-        if check_audio and entry.get("duration_seconds", 0) <= 90:
-            audio = load_audio(path)
-            repeat = repeated_audio(audio)
-            measurements.append((entry, *listening_metrics(audio)))
-            if repeat:
-                result["possible_replay"] = repeat
-                result["status"] = "review"
+        if check_audio:
+            check_clip(entry, path, result, measurements)
         result.pop("audio")
         results.append(result)
         on_progress(index, len(entries), result["status"])
@@ -234,6 +261,12 @@ class CudaFailure(Exception):
     """CUDA model initialization or inference failed, with checkpoints intact."""
 
 
+def transcript_key(model, language):
+    # Keep existing automatic-language checkpoints readable.
+    base = f"{model}:faster-whisper-{version('faster-whisper')}:v1"
+    return base if language is None else f"{base}:lang={language}"
+
+
 def verify(args, device):
     from faster_whisper import WhisperModel
 
@@ -241,19 +274,27 @@ def verify(args, device):
     if not entries:
         raise ValueError("manifest contains no audio segments")
     model = None
+    load_seconds = 0.
+    timings = []
 
     def transcribe(path):
-        nonlocal model
+        nonlocal model, load_seconds
         audio = load_audio(path)
         try:
             if model is None:
                 print(f"\n  Loading local {args.model} speech verifier on {device.upper()}...", flush=True)
+                before = time.monotonic()
                 model = WhisperModel(args.model, device=device,
                                      compute_type="int8_float32" if device == "cuda" else "int8",
-                                     cpu_threads=min(8, os.cpu_count() or 1),
+                                     cpu_threads=args.cpu_threads or min(8, os.cpu_count() or 1),
                                      local_files_only=args.offline)
-            segments, _ = model.transcribe(audio, beam_size=3, condition_on_previous_text=False)
-            return " ".join(segment.text.strip() for segment in segments)
+                load_seconds = time.monotonic() - before
+            before = time.monotonic()
+            options = {"language": args.language} if args.language else {}
+            segments, _ = model.transcribe(audio, beam_size=3, condition_on_previous_text=False, **options)
+            text = " ".join(segment.text.strip() for segment in segments)
+            timings.append(time.monotonic() - before)
+            return text
         except (RuntimeError, ValueError, OSError) as exc:
             if device == "cuda":
                 raise CudaFailure(str(exc)) from exc
@@ -261,8 +302,9 @@ def verify(args, device):
 
     report = audit(entries, transcribe, cache=args.cache, device=device,
                    check_audio=True, show_progress=True,
-                   model_key=f"{args.model}:faster-whisper-{version('faster-whisper')}:v1")
-    report["model"] = args.model
+                   model_key=transcript_key(args.model, args.language))
+    report.update(model=args.model, language=args.language or "auto", load_seconds=load_seconds,
+                  transcription_seconds=timings)
     args.out.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.out.with_suffix(".partial.json")
     temporary.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -289,6 +331,8 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--manifest", type=Path, required=True)
     ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--cpu-threads", type=int, choices=range(1, 9))
+    ap.add_argument("--language", choices=["en"], help="Known English speech only. Default detects language.")
     ap.add_argument("--model", default="large-v3")
     ap.add_argument("--cache", type=Path, help="directory for resumable transcription checkpoints")
     ap.add_argument("--offline", action="store_true")

@@ -115,6 +115,13 @@ class _TokensReady(Exception):
 def generate_tokens(engine, text: str) -> SpeechTokens:
     if hasattr(engine, "tokens"):
         return engine.tokens(text)
+    return generate_standard(engine, [text])[0]
+
+
+def generate_standard(engine, texts: list[str]) -> list[SpeechTokens]:
+    """Single production passage or a supervised standard-Qwen comparison pair."""
+    if len(texts) not in (1, 2):
+        raise ValueError("Expected one passage or a pair")
     # Keep the exact upstream generation path, including voice prompt,
     # sampling defaults, context, and prepended reference codes. Do not
     # reproduce the evolving private talker/tokenization implementation.
@@ -126,10 +133,10 @@ def generate_tokens(engine, text: str) -> SpeechTokens:
 
     def capture(items):
         nonlocal captured
-        if len(items) != 1:
+        if len(items) != len(texts):
             raise ValueError("Staged Qwen expects one token sequence per segment")
-        codes = items[0]["audio_codes"].detach().cpu().numpy()
-        captured = SpeechTokens(codes, reference_steps).validate()
+        captured = [SpeechTokens(item["audio_codes"].detach().cpu().numpy(), reference_steps).validate()
+                    for item in items]
         raise _TokensReady()
 
     # Transformers logs the same harmless default once per utterance.
@@ -141,7 +148,7 @@ def generate_tokens(engine, text: str) -> SpeechTokens:
     with patch.object(tokenizer, "decode", capture):
         log.addFilter(keep_warning)
         try:
-            engine.synthesize(text)
+            engine.synthesize(texts[0] if len(texts) == 1 else texts)
         except _TokensReady:
             if captured is not None:
                 return captured
@@ -152,18 +159,24 @@ def generate_tokens(engine, text: str) -> SpeechTokens:
 
 
 def decode_tokens(tokenizer, tokens: SpeechTokens, speed: float) -> np.ndarray:
+    return decode_group(tokenizer, [tokens], speed)[0]
+
+
+def decode_group(tokenizer, sequences: list[SpeechTokens], speed: float) -> list[np.ndarray]:
     import torch
 
-    tokens.validate()
-    codes = torch.from_numpy(tokens.codes.astype(np.int64))
-    wavs, rate = tokenizer.decode([{"audio_codes": codes}])
-    if len(wavs) != 1:
+    if len(sequences) not in (1, 2):
+        raise ValueError("Expected one sequence or a pair")
+    items = [{"audio_codes": torch.from_numpy(t.validate().codes.astype(np.int64))} for t in sequences]
+    wavs, rate = tokenizer.decode(items)
+    if len(wavs) != len(items):
         raise ValueError("Qwen returned an unexpected number of waveforms")
-    wav = wavs[0]
-    # Match Qwen3TTSModel.generate_voice_clone: retain reference context
-    # for decoding but remove its waveform before narration cleanup.
-    cut = int(tokens.reference_steps / len(tokens.codes) * wav.shape[0])
-    return finish_qwen_audio(wav[cut:], rate, speed)
+    # Trim reference context relative to each individual, unpadded waveform.
+    result = []
+    for tokens, wav in zip(sequences, wavs):
+        cut = int(tokens.reference_steps / len(tokens.codes) * wav.shape[0])
+        result.append(finish_qwen_audio(wav[cut:], rate, speed))
+    return result
 
 
 class QwenGpuDecoder:

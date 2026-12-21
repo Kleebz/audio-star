@@ -103,8 +103,9 @@ def run_check(profile, args, directory, result):
             or hashlib.sha256(audio.read_bytes()).hexdigest() != data["audio"][0]["sha256"]
             or not one(output, "*.m4b.vtt").stat().st_size):
         raise ValueError("missing or inconsistent audio, chapter markers or synchronized text")
-    if profile.options.get("audit") and not args.no_audit:
-        audit = json.loads(one(output, "*.audit.json").read_text(encoding="utf-8"))
+    full = profile.options.get("audit") and not args.no_audit
+    if full or profile.options.get("audio_checks"):
+        audit = json.loads(one(output, "*.audit.json" if full else "*.checks.json").read_text(encoding="utf-8"))
         result["audit"] = audit["summary"]
         result["listening_warnings"] = len(audit.get("listening_warnings", []))
     seconds = data["duration_ms"] / 1000
@@ -144,7 +145,7 @@ def validate(profile, argv):
         for index, peak in result["sampled_device_peak_mib"].items():
             print(f"NVIDIA device {index} • sampled whole-device peak {peak} MiB")
         if result["audit"] is not None:
-            print(f"Speech audit {result['audit']} • {result['listening_warnings']} listening warnings")
+            print(f"Audio checks {result['audit']} • {result['listening_warnings']} listening warnings")
         print("Listen before claiming narration quality. This test covers only the selected sample.")
     return 0 if result["status"] == "passed" else 1
 

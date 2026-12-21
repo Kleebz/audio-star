@@ -34,7 +34,7 @@ class BatchBook:
         if self.planned and any(self.planned[k] != v for k, v in identity.items()):
             raise ValueError("Input or settings changed after batch preflight. Run the batch again.")
         self.result.update(identity)
-        if args.audit:
+        if args.audit or args.audio_checks:
             self.result["audit"] = str(audit)
         readalong = folder / f"{stem}.readalong.epub" if args.readalong_epub else None
         if not index.exists() and not index.is_symlink():
@@ -73,7 +73,7 @@ class BatchBook:
                     raise ValueError("library companions missing")
                 if self.source.suffix.lower() == ".epub" and digest(folder / f"{stem}.epub") != source_hash:
                     raise ValueError("library EPUB changed")
-            if args.audit:
+            if args.audit or args.audio_checks:
                 self.audit_result(json.loads(audit.read_text(encoding="utf-8")))
         except (OSError, ValueError, KeyError, IndexError, TypeError, AttributeError, zipfile.BadZipFile) as exc:
             raise ValueError(f"Cannot verify existing book at {index}: {exc}. Check it or use another --out.") from exc

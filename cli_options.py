@@ -14,12 +14,15 @@ def print_help(argv, *, launcher=False):
     command = "./render_book.sh" if launcher else "python3 audiobook.py"
     if "--help-all" in flags:
         render_parser(command, launcher=launcher).print_help()
+        if launcher:
+            print(f"\nCheck an existing book offline with {command} --audit-book FILE.m4b [--chapter N]")
     elif tool := next((f for f in flags if f in ("--doctor", "--validate", "--list-profiles")), None):
         tool_parser(tool, command).print_help()
     else:
         example = command if launcher else command + " --profile kokoro-cpu"
         default = ("The launcher uses Faster-Qwen on CUDA. Use --profile kokoro-cpu for CPU."
                    if launcher else "Direct Python uses Kokoro. Select a profile for library output.")
+        managed = "  --job NAME           Save or resume an offline profile and command\n" if launcher else ""
         print(f"""Audio-Star | Turn an EPUB or TXT file into a local audiobook
 
 Usage  {command} BOOK [options]
@@ -29,7 +32,7 @@ Usage  {command} BOOK [options]
 Common options
   --list-profiles      List built-in and private profiles (also --json)
   --profile NAME       Choose a rendering profile or TOML file
-  --batch DIRECTORY    Render EPUB and TXT books one at a time
+{managed}  --batch DIRECTORY    Render EPUB and TXT books one at a time
   --fail-fast          Stop a batch after the first failed book
   --doctor             Check hardware and installed packages
   --validate           Test a profile on the bundled sample
@@ -37,6 +40,7 @@ Common options
   --preflight          Check the book and available resources
   --chapter N          Select a chapter by its number in --inspect
   --preview 150        Listen to about 150 words before rendering
+  --audit              Add local Whisper transcription to audio checks
   --out DIRECTORY      Choose where to save the book
   --cache-status       Check progress without rendering
   --regen-chapter N    Audition a replacement chapter
@@ -44,7 +48,6 @@ Common options
   -h, --help           Show this quick guide
   --help-all           Show all options
 
-Examples
   {example} "book.epub" --preview 150
   {example} "book.epub"
 
@@ -198,10 +201,13 @@ def render_parser(command=None, *, launcher=False):
     group.add_argument("--pronunciations", type=Path, help="JSON object of word/phrase replacements")
 
     group = ap.add_argument_group("Speech audit")
+    group.add_argument("--audio-checks", action=argparse.BooleanOptionalAction, default=False,
+                       help="check for replay, long pauses and volume outliers without Whisper")
     group.add_argument("--audit", action=argparse.BooleanOptionalAction, default=False,
                        help="after synthesis, verify spoken words with local Whisper")
     group.add_argument("--audit-python", help="Python interpreter with faster-whisper installed (auto-detects .venv-audit or .venv)")
     group.add_argument("--audit-model", default=None, help="Whisper checkpoint for the audit (default large-v3)")
+    group.add_argument("--audit-language", choices=["en"], help="assume English during audit (default detects language)")
     group.add_argument("--audit-device", choices=("auto", "cuda", "cpu"),
                        help="Whisper device, independent of synthesis (default auto, CUDA then CPU)")
 

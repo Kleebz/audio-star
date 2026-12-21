@@ -84,6 +84,12 @@ def test_replay_check_flags_audio_even_if_whisper_dropped_the_repeat(monkeypatch
     assert segment["differences"] == []
     repeat = segment["possible_replay"]
     assert abs(repeat["second_seconds"] - repeat["first_seconds"] - 5.1) < .02
+    light = audit_audio.audio_checks([dict(audio="sample.wav", duration_seconds=len(audio)/16000,
+                                           chapter="A", segment=1)])
+    assert light["segments"][0]["start_seconds"] == 0
+    assert light["summary"]["review"] == 1 and light["transcribed"] == 0
+    assert light["segments"][0]["possible_replay"] == repeat
+    assert "heard" not in light["segments"][0]
 
 
 def test_mixed_audit_interruption_resume_and_eta(tmp_path, capsys, monkeypatch):
@@ -230,6 +236,7 @@ def test_listening_cues_are_advisory_and_survive_cached_transcripts(tmp_path, mo
     assert first["summary"] == {"pass": 6, "minor": 0, "review": 0}
     warnings = first["listening_warnings"]
     assert warnings == resumed["listening_warnings"]
+    assert warnings == audit_audio.audio_checks(entries)["listening_warnings"]
     assert [item["type"] for item in warnings] == ["level_outlier", "level_outlier", "long_silence"]
     assert warnings[0]["difference_db"] == -20 and warnings[0]["segment"] == 4
     assert warnings[1]["difference_db"] > 15
@@ -244,3 +251,33 @@ def test_listening_checks_skip_short_and_chapter_length_clips():
     assert listening_metrics(np.zeros(91 * 16000)) == (None, [])
     assert listening_metrics(np.zeros(4 * 16000)) == (None, [(0., 4.)])
     assert listening_warnings([({}, -12., []), ({}, -35., [])]) == []
+
+
+def test_english_has_a_separate_cache_and_preserves_automatic(tmp_path, monkeypatch):
+    import json
+    import audit_audio
+    from types import SimpleNamespace
+
+    calls = []
+    class Model:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def transcribe(self, audio, **options):
+            assert options["beam_size"] == 3 and not options["condition_on_previous_text"]
+            calls.append(options.get("language"))
+            return [SimpleNamespace(text="sample")], None
+
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=Model))
+    monkeypatch.setattr(audit_audio, "version", lambda _: "test")
+    monkeypatch.setattr(audit_audio, "load_audio", lambda path: path.stem)
+    path = tmp_path / "clip.wav"
+    path.write_bytes(b"mock")
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps([{"audio": str(path), "expected": "sample"}]))
+    args = ["--manifest", str(manifest), "--out", str(tmp_path / "out.json"),
+            "--cache", str(tmp_path / "cache"), "--device", "cpu"]
+    for extra in ([], ["--language", "en"], [], ["--language", "en"]):
+        assert audit_audio.main(args + extra) == 0
+    assert calls == [None, "en"]
+    assert audit_audio.transcript_key("large-v3", None) == "large-v3:faster-whisper-test:v1"

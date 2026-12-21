@@ -77,16 +77,23 @@ Pocket GPU synthesis is experimental but has been tested on the GTX 1080 Ti.
 
 ### Faster-Qwen on the GTX 1080 Ti
 
-Install FFmpeg including ffprobe, then create separate speech and audit
-environments.
+Install FFmpeg including ffprobe. The Qwen environment includes SciPy for
+replay, silence and level checks. Full Whisper verification is optional.
 
 ```sh
 python3.12 -m venv .venv-qwen-fast
 .venv-qwen-fast/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu126
 .venv-qwen-fast/bin/python -m pip install -r requirements-qwen-fast.txt
+./render_book.sh samples/book_pipeline_smoke.txt --no-offline
+```
+
+For [optional transcription](USAGE.md#automatic-text-integrity-audit), use
+an existing verifier in `.venv` or create a separate environment. Offline
+audits require locally cached Whisper weights.
+
+```sh
 python3.12 -m venv .venv-audit
 .venv-audit/bin/python -m pip install -r requirements-audit.txt
-./render_book.sh samples/book_pipeline_smoke.txt --no-offline
 ```
 
 Standard Qwen uses different Python packages. For `--no-fast` or legacy

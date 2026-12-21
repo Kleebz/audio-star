@@ -20,7 +20,7 @@ engine environment.
 
 ## Quality-first full-book workflow
 
-After installing the [Qwen and audit environments](INSTALL.md#faster-qwen-on-the-gtx-1080-ti), use the quality-profile
+After installing the [Qwen environment](INSTALL.md#faster-qwen-on-the-gtx-1080-ti), use the quality-profile
 launcher on Linux (the selected synthetic narrator is bundled):
 
 ```sh
@@ -30,11 +30,11 @@ launcher on Linux (the selected synthetic narrator is bundled):
 It uses Faster-Qwen with Qwen3-TTS 1.7B Base in FP32, separate GPU generation and
 GPU waveform-decoding passes (only one model occupies VRAM at a time),
 full-text conditioning per segment, natural speed, chapter-aware segments, local
-speech verification, synchronized text companions, and 64 kbps AAC in a
+audio checks, synchronized text companions, and 64 kbps AAC in a
 single M4B with chapter markers.
 The bundled narrator is `voices/american-literary.wav`; override it with
 `--qwen-reference voices/another-narrator.wav`. The launcher assumes the Qwen
-and verifier models are already cached; use `--no-offline` if downloads are needed.
+model is already cached. Use `--no-offline` if downloads are needed.
 
 ```sh
 ./render_book.sh book.epub --inspect
@@ -57,7 +57,7 @@ The launcher writes [library folders](#audiobookshelf-library) to `out/library/`
 On a new staged render, successful verification lets the launcher remove
 recoverable WAVs while retaining speech tokens and audit checkpoints. Use
 `--keep-cache` for full retention. See [Output and resume](#output-and-resume).
-Use `--no-audit` to skip transcription or `--no-sync-text` to omit timed text.
+Add `--audit` for optional Whisper transcription or `--no-sync-text` to omit timed text.
 The low-level `audiobook.py` CLI also supports Kokoro, VoxCPM2 and Fish.
 
 **Choosing a runtime** — Faster-Qwen took 28.7 seconds versus 63.6 seconds
@@ -101,7 +101,7 @@ substitutions stay off.
 The importer checks the **whole book** before selecting a chapter or preview.
 It compares the non-whitespace characters in the extracted chapters, in order,
 with the source text after recorded exclusions, restored drop caps and TXT
-heading punctuation. A mismatch stops the run before synthesis. The speech
+heading punctuation. A mismatch stops the run before synthesis. The optional speech
 audit later checks the recording against the extracted text.
 
 Use `--preflight` for counts and warnings. Use `--import-report` alone to
@@ -530,6 +530,20 @@ against EPUB 3.3 rules with no errors or warnings.
 
 ## Automatic text-integrity audit
 
+The launcher and built-in Qwen profiles check for repeated audio, unusually
+long pauses and volume outliers by default. The `*.checks.json` report
+contains listening cues and counts of checked, skipped and flagged segments.
+The default skips transcription, so omitted or incorrect words can go
+undetected. Audio checks are advisory. File decoding, chapter, sync and
+delivery checks still run independently. A replay flag preserves the WAVs
+for review. Use `--no-audio-checks` to disable the acoustic-only pass.
+
+For text comparison, add `--audit` to an ordinary render. It includes
+the acoustic checks once. A profile can set `audio_checks = true` or
+`audit = true` in its options. Existing saved jobs keep their pinned flags.
+Use `--audit` to continue an older manually launched full audit or to
+refresh its report when accepting a replacement chapter.
+
 Install the optional verifier into a separate Python environment (the regular
 `.venv` can be used if it already has Faster-Whisper):
 
@@ -537,7 +551,7 @@ Install the optional verifier into a separate Python environment (the regular
 python -m pip install -r requirements-audit.txt
 ```
 
-The launcher enables `--audit`. For the low-level CLI, add `--audit` and
+For the low-level CLI, add `--audit` and
 optionally `--audit-python /path/to/verification-venv/bin/python`. The TTS
 model is released before Whisper runs. With `--offline`, the Whisper model
 must already be cached for new transcriptions.
@@ -550,10 +564,10 @@ The verifier checks its pip library directories automatically.
 
 ```sh
 # Stop if CUDA verification fails instead of switching to CPU.
-./render_book.sh book.epub --audit-device cuda
+./render_book.sh "book.epub" --audit --audit-device cuda
 
 # Reuse completed chapters and verify missing transcripts on CPU.
-./render_book.sh book.epub --cached-only --audit-device cpu
+./render_book.sh "book.epub" --cached-only --audit --audit-device cpu
 ```
 
 The audit device is independent of the synthesis device. Rerun the original
@@ -579,3 +593,27 @@ clips it also flags levels at least 10 dB above or below the book median,
 using each clip's 90th percentile RMS level. These are listening cues.
 A dramatic pause or a whisper may be intentional. They do not change
 transcript scores, trigger retries or affect cache cleanup.
+
+### Check an already delivered book
+
+Use a local or mounted copy of the combined M4B and its matching
+`.m4b.sync.json` in the same folder. No original EPUB, render cache or
+Qwen environment is needed. Start with the suspect chapter if known.
+
+```sh
+./render_book.sh --audit-book "Book.m4b" --chapter 3
+./render_book.sh --audit-book "Book.m4b"
+```
+
+The command checks the audio hash and cue boundaries, uses the synchronized
+spoken text including pronunciation substitutions and reads the encoded
+audio with FFmpeg. It runs offline using CUDA by default. Use `--device cpu`
+for CPU only or `--language en` for known English. The launcher looks for
+`.venv-audit`, then `.venv`. With an activated audit environment you can
+also run `python audit_book.py "Book.m4b"`.
+
+Temporary clips need about 115 MB per audio hour selected. Matching
+transcripts are reused under `.cache/finished-book-audits/`. Reports go
+to a fresh directory in `out/reports/`. Both contain private book text.
+The diagnostic leaves the book and delivery queue alone. Compressed audio
+can give slightly different recognition results from the original WAVs.

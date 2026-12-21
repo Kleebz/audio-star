@@ -11,4 +11,4 @@ qwen_dtype = "float32"
 qwen_decoder = "staged"
 qwen_reference = "voices/american-literary.wav"
 continuous_context = true
-audit = true
+audio_checks = true

@@ -199,3 +199,83 @@ def test_stop_after_repeated_errors(tmp_path, monkeypatch):
     monkeypatch.setattr(batch_render, "run_one", run_one)
     assert batch_render.queue(args, books, tmp_path, tmp_path) == 1
     assert rendered == books[:3]
+
+
+def test_acoustic_only_and_retrospective_audit(batch, tmp_path, monkeypatch):
+    import audit_book
+    books, out, cache, run = batch
+    source = books / "Story.txt"
+    shutil.copyfile(ROOT / "samples/book_pipeline_smoke.txt", source)
+    # A sentinel guards against accidentally loading the optional model.
+    fake = tmp_path / "faster_whisper.py"
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    info = tmp_path / "faster_whisper-0.1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: faster-whisper\nVersion: 0.1\n")
+    fake.write_text('raise AssertionError("No Whisper expected")')
+    log = run("--audio-checks")
+    assert "Audio checks" in log and "Transcripts" not in log
+    report = json.loads(next(out.rglob("*.checks.json")).read_text())
+    assert report["transcribed"] == 0 and not list(cache.rglob("audit-cache"))
+    assert not list(out.rglob("*.audit.json"))
+    assert json.loads(next(cache.rglob("runtime.json")).read_text())["audit"]["mode"] == "audio-checks"
+    assert "skipped: Story.txt" in run("--audio-checks")
+    book = next(out.rglob("*.m4b"))
+    index = book.with_name(book.name + ".sync.json")
+    saved = {p: p.read_bytes() for p in book.parent.iterdir() if p.is_file()}
+    source.unlink()
+    shutil.rmtree(cache)
+    # Exercise the real FFmpeg, audit subprocess and transcript cache on test tones.
+    mock_root = tmp_path / "diagnostic"
+    mock_root.mkdir()
+    shutil.copyfile(ROOT / "audit_audio.py", mock_root / "audit_audio.py")
+    monkeypatch.setattr(audit_book, "ROOT", mock_root)
+    fake.write_text("""from types import SimpleNamespace
+class WhisperModel:
+    def __init__(self, *args, **kw):
+        assert kw['local_files_only'] and kw['device']=='cpu'
+    def transcribe(self, audio, **kw):
+        assert len(audio)>0
+        return [SimpleNamespace(text='Test tone')], None
+""")
+    assert audit_book.main([str(book), "--device", "cpu", "--chapter", "2"]) == 0
+    checked = json.loads(next(mock_root.rglob("*.audit.json")).read_text())
+    assert checked["transcribed"] and all(s["chapter_number"] == 2 for s in checked["segments"])
+    assert audit_book.main([str(book), "--device", "cpu"]) == 0
+    assert not list(mock_root.rglob("*.wav"))
+    assert all(p.read_bytes() == data for p, data in saved.items())
+    assert not cache.exists()
+    with pytest.raises(ValueError, match="chapter"):
+        audit_book.book_entries(book, 0)
+    obj = json.loads(index.read_text())
+    obj["segments"][0]["spoken_text"] = "spoken pronunciation"
+    index.write_text(json.dumps(obj))
+    assert audit_book.book_entries(book)[0]["expected"] == "spoken pronunciation"
+    obj["segments"][0]["file_start_ms"] = -1
+    index.write_text(json.dumps(obj))
+    with pytest.raises(ValueError, match="cue"):
+        audit_book.book_entries(book)
+    index.write_bytes(saved[index])
+    book.write_bytes(bytes(book.stat().st_size))
+    with pytest.raises(ValueError, match="checksum"):
+        audit_book.book_entries(book)
+
+
+def test_previous_whisper_batch_is_still_skipped(batch, tmp_path, monkeypatch):
+    books, out, cache, run = batch
+    (books / "A.txt").write_text("A little story.")
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))
+    info = tmp_path / "faster_whisper-0.1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_text("Name: faster-whisper\nVersion: 0.1\n")
+    (tmp_path / "faster_whisper.py").write_text("""from types import SimpleNamespace
+class WhisperModel:
+    def __init__(self, *args, **kw): assert kw['local_files_only']
+    def transcribe(self, audio, **kw): return [SimpleNamespace(text='A little story.')], None
+""")
+    run("--audit", "--audit-device", "cpu", "--audit-python", sys.executable)
+    old = next(out.rglob("*.audit.json"))
+    before = old.stat().st_mtime_ns
+    assert "skipped: A.txt" in run("--audio-checks")
+    assert old.stat().st_mtime_ns == before and not list(out.rglob("*.checks.json"))
+    run("--audio-checks", "--bitrate", "80", code=1)
