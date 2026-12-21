@@ -1,0 +1,3 @@
+-r requirements-base.txt
+# The built-in audio-cpp profile runs acoustic checks after generation.
+scipy>=1.10

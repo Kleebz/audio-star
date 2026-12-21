@@ -147,20 +147,31 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
     if args.fast:
         print(f"  Faster-Qwen text mode: {settings['text_mode']}")
     card = gpu_name() if staged and settings["device"] == "cuda" else None
+    cpp = args.engine == "qwen-cpp"
+    if cpp:
+        from diagnostics import nvidia_devices
+        devices = nvidia_devices()
+        if len(devices) == 1:
+            card = devices[0]["name"]
+            print(f"  GPU memory free: {devices[0]['free_mib']} MiB")
     minutes = None
     audit = 0
-    if staged and settings.get("precision") == "float32" and "1080 Ti" in (card or ""):
+    if cpp and "1080 Ti" in (card or ""):
+        # Local median of eleven warm passes through the eight sample passages.
+        minutes = seconds / 60 * new / 2.29
+    elif staged and settings.get("precision") == "float32" and "1080 Ti" in (card or ""):
         # Local matched 1080 Ti timings, token generation + waveform decode.
         small = args.qwen_size == "0.6b"
         factor = (1.60 if small else 1.27) if args.fast else .58
         minutes = seconds / 60 * (new / factor + (decode - new) * .042) * args.speed
+    if minutes is not None:
         print(f"  Remaining synthesis and decode: ~{minutes / 60:.2f} h on GTX 1080 Ti "
               "(short-test estimate, excludes setup, audit and export)")
         if args.audit:
             audit = seconds / 60 * (.846 if args.audit_device == "cpu" else .092)
             print(f"  Full uncached audit: ~{audit:.1f} min assuming "
                   f"{'CPU' if args.audit_device == 'cpu' else 'CUDA'} (cached transcripts reduce this)")
-    elif staged and decode:
+    elif (staged or cpp) and decode:
         print(f"  No runtime estimate for {card or settings['device']}. Use --validate with your profile.")
     if settings["device"] == "cuda" and (decode or (args.audit and args.audit_device != "cpu")):
         free = free_vram()
@@ -182,6 +193,6 @@ def preflight(args, chapters, metadata, settings, jobs, root, old, destination, 
     space = [(root, cache * 1.15 + words * 30), (destination, output * 1.15 + words * 60)]
     check_space(space)
     check_text(chapters, metadata.language, settings["lang"],
-               bool(new and args.engine == "qwen" and not args.lang and not args.cached_only))
+               bool(new and args.engine in ("qwen", "qwen-cpp") and not args.lang and not args.cached_only))
     return {"words": words, "minutes": None if minutes is None else minutes + audit,
             "space": [(str(path), size) for path, size in space]}

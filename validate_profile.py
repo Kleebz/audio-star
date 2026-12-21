@@ -85,6 +85,9 @@ def run_check(profile, args, directory, result):
                             "decoder", "text_mode", "chunk_chars") if key in settings}
         if profile.engine == "qwen":
             result["render"].update(model=settings["model"], fast=bool(profile.options.get("fast")))
+        if profile.engine == "qwen-cpp":
+            result["render"].update(model=settings["model"], revision=settings["audio_cpp"]["revision"],
+                                    server=settings["engine_version"].splitlines()[0])
         if profile.engine == "adapter":
             result["render"]["adapter_sha256"] = settings["engine_version"].split()[-1]
         result["stage"] = "resume and export"

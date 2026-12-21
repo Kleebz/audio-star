@@ -12,6 +12,7 @@ like. After the initial model downloads, narration runs locally.
 
 - **First audiobook** · Follow the [CPU setup](#install) below. No GPU required.
 - **Already set up for Faster-Qwen** · Run `./render_book.sh "book.epub"` from the project folder.
+- **Qwen via audio.cpp** · [Set up the offline Vulkan profile](docs/INSTALL.md#qwen-via-audiocpp) and use `./render_book.sh --profile audio-cpp "book.epub"`.
 - **Check narration** · Qwen checks replay, silence and levels. [Add Whisper or check a finished M4B](docs/USAGE.md#automatic-text-integrity-audit).
 - **Keep jobs on the same version** · [Save a job, compare a candidate and roll back](docs/ENVIRONMENTS.md).
 - **Compare performance** · [Use isolated sample trials](docs/VALIDATION.md#isolated-timing-and-listening-trials).

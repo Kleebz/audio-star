@@ -13,19 +13,19 @@ import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parent
-BUILTINS = {"adapter-example", "gtx-1080-ti", "kokoro-cpu", "qwen-auto"}
+BUILTINS = {"adapter-example", "audio-cpp", "gtx-1080-ti", "kokoro-cpu", "qwen-auto"}
 SHORT_NAME = re.compile(r"[A-Za-z0-9_-]+")
-ENGINES = {"qwen", "kokoro", "pocket", "vox", "fish", "adapter"}
+ENGINES = {"qwen", "qwen-cpp", "kokoro", "pocket", "vox", "fish", "adapter"}
 BOOLEAN = {"audit", "audio_checks", "continuous_context", "offline", "fast", "sync_text"}
 OPTIONS = {
     "voice", "lang", "speed", "style", "device", "bitrate", "chunk_chars", "paragraph_pause",
     "sentence_pause", "audit_device", "audit_model", "audit_language", "qwen_dtype", "qwen_size", "qwen_decoder",
     "qwen_reference", "qwen_reference_text", "qwen_base_text_mode", "vox_dtype", "vox_reference_text",
     "audiocpp", "fish_model", "fish_backend", "fish_reference_text", "fish_seed",
-    "adapter", "adapter_rate", "adapter_model",
+    "adapter", "adapter_rate", "adapter_model", "audiocpp_server", "qwen_gguf",
 }
 PATHS = {"qwen_reference", "qwen_reference_text", "vox_reference_text", "audiocpp",
-         "fish_model", "fish_reference_text", "adapter"}
+         "fish_model", "fish_reference_text", "adapter", "audiocpp_server", "qwen_gguf"}
 
 
 def interpreter(folder):

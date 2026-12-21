@@ -12,6 +12,7 @@ For a CPU start with [Kokoro](../README.md#install).
 |---|---|---|---|
 | [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) | Fast, clear narration; ~330 MB of model weights | CPU or compatible NVIDIA GPU | `af_heart` |
 | [Qwen3-TTS 1.7B CustomVoice](https://github.com/QwenLM/Qwen3-TTS) | Quality-first, expressive acting and natural-language style direction | CPU or GPU; optional CPU decoder offload | `Ryan` |
+| [Qwen via audio.cpp](#qwen-via-audiocpp) | 1.7B Base Q8_0 v2, one server per book | Linux Vulkan | American literary reference |
 | [Fish Audio S2 Pro](https://huggingface.co/fishaudio/s2-pro) | Expressive 4.4B-class model, reference narrator, native 44.1 kHz | Local audio.cpp (Vulkan/CUDA/CPU) | Reference WAV + transcript |
 | [VoxCPM2](https://huggingface.co/openbmb/VoxCPM2) | Expressive 2B model, custom/reference voices, native 48 kHz output | CPU or compatible NVIDIA GPU | Reference WAV |
 | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) | An alternative set of natural-sounding voices and conversational prosody | CPU, optional experimental CUDA | `alba` |
@@ -74,6 +75,52 @@ See the [PyTorch CUDA 12.6 support notice](https://dev-discuss.pytorch.org/t/not
 Audio-star's automatic device selection checks that an actual CUDA kernel
 can execute before using the GPU for Kokoro. Pocket defaults to CPU; explicitly pass `--device cuda` to try GPU inference.
 Pocket GPU synthesis is experimental but has been tested on the GTX 1080 Ti.
+
+### Qwen via audio.cpp
+
+The `audio-cpp` profile runs Qwen3-TTS 1.7B Base offline in English
+at natural speed. It uses the bundled American literary narrator, a
+private Unix socket and a single Vulkan server per book. The Linux GTX
+1080 Ti is the tested configuration. Other Vulkan hardware is experimental.
+
+Use a Python 3.11 or 3.12 environment at `.venv` with the packages in
+`requirements-qwen-cpp.txt`, FFmpeg and ffprobe. For a fresh installation
+run `.venv/bin/python -m pip install -r requirements-qwen-cpp.txt`.
+The renderer uses the separately installed server for synthesis. It
+does not require PyTorch or a running service.
+
+1. Place a trusted Linux Vulkan build of [audio.cpp 0.9.8](https://github.com/0xShug0/audio.cpp/releases)
+   in `.cache/audiocpp-portable/`, keeping `audiocpp_server` executable and
+   its matching libraries together. The tested build reports commit `423d43fc`.
+2. Use the [Q8_0 v2 Base GGUF](https://huggingface.co/audio-cpp/audio.cpp-gguf/blob/d10b30545a7488e023baf7e34833c26a431734d7/Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf)
+   from snapshot `d10b30545a7488e023baf7e34833c26a431734d7` (about 2.6 GiB).
+   The profile looks for that exact local Hugging Face cache entry.
+   For other locations set `audiocpp_server` and `qwen_gguf` in the
+   `[options]` section of a [private profile](HARDWARE.md), or pass
+   `--audiocpp-server` and `--qwen-gguf` for an ordinary render.
+   The GGUF checksum must match. The profile never downloads files.
+3. Check the installation and run the [isolated restart test](VALIDATION.md).
+
+```sh
+./render_book.sh --profile audio-cpp --doctor
+./render_book.sh --profile audio-cpp "samples/book_pipeline_smoke.txt" --preflight
+./render_book.sh --profile audio-cpp --validate
+```
+
+The doctor checks for local files. Preflight reads the weights to verify
+SHA-256, fingerprints the server and adjacent GGML libraries and queries
+its version. Validation starts the server on the first uncached passage,
+interrupts after chapter one, resumes, then verifies the M4B and text files.
+A working Vulkan driver and enough free GPU memory are required. The server
+reserves a 1,536 MiB margin at model load. This is not continuous monitoring.
+
+The profile uses 450-character passages, seed 342, full reference audio
+and its transcript, one thread, 24 kHz mono WAV checkpoints, acoustic checks
+and a synchronized 64 kbps M4B. Keep space for segment and chapter WAVs.
+Repeat the same command to resume. Changing the backend creates a distinct
+cache. Use a separate output directory for another edition of an existing
+book. Choose `gtx-1080-ti` for Faster-Qwen. Existing jobs keep their saved
+profile. See [versions and rollback](ENVIRONMENTS.md).
 
 ### Faster-Qwen on the GTX 1080 Ti
 

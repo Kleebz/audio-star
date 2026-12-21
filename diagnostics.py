@@ -14,7 +14,7 @@ import sys
 
 PACKAGES = ("numpy", "soundfile", "ebooklib", "beautifulsoup4", "torch", "torchaudio",
             "kokoro", "pocket-tts", "faster-qwen3-tts", "qwen-tts", "qwen-tts-hf",
-            "voxcpm", "faster-whisper", "ctranslate2", "transformers")
+            "voxcpm", "faster-whisper", "ctranslate2", "transformers", "scipy")
 MODELS = ("Qwen/Qwen3-TTS-12Hz-1.7B-Base", "Qwen/Qwen3-TTS-12Hz-0.6B-Base",
           "Qwen/Qwen3-TTS-12Hz-1.7B-CustomVoice", "hexgrad/Kokoro-82M",
           "kyutai/pocket-tts", "kyutai/pocket-tts-without-voice-cloning",
@@ -120,6 +120,18 @@ def inventory(python, profile=None):
     if profile:
         data.update(profile=profile.name, environment=profile.environment, engine=profile.engine,
                     support=profile.support)
+        if profile.engine == "qwen-cpp":
+            from cli_options import render_parser
+            import qwen_cpp
+            try:
+                args = render_parser().parse_args(profile.flags())
+                qwen_cpp.paths(args)
+                if not args.qwen_reference or not args.qwen_reference.is_file():
+                    issues.append("Missing Qwen reference WAV.")
+                elif not (args.qwen_reference_text or args.qwen_reference.with_suffix(".txt")).is_file():
+                    issues.append("Missing Qwen reference transcript.")
+            except (OSError, ValueError) as exc:
+                issues.append(str(exc))
     if python.is_file():
         try:
             result = subprocess.run([str(python), str(Path(__file__).resolve())], timeout=45,
@@ -138,6 +150,8 @@ def inventory(python, profile=None):
             issues.append("PyTorch hardware probe failed: " + runtime["probe_error"])
         required = list(PACKAGES[:4])
         if profile:
+            if profile.options.get("audio_checks"):
+                required.append("scipy")
             pkg = {"kokoro": "kokoro", "pocket": "pocket-tts", "vox": "voxcpm",
                    "qwen": "faster-qwen3-tts" if profile.options.get("fast") else "qwen-tts"}
             if profile.engine in pkg:

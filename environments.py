@@ -105,6 +105,9 @@ def dependencies(flags, python):
         variant = "Base" if args.qwen_reference else "CustomVoice"
         model = f"Qwen/Qwen3-TTS-12Hz-{args.qwen_size.upper()}-{variant}"
         result.update(model=model, revision=revision(model))
+    if args.engine == "qwen-cpp":
+        import qwen_cpp
+        result["audio_cpp"] = qwen_cpp.resolve(args).identity()
     if args.audit:
         candidates = [Path(python), ROOT / ".venv-audit/bin/python", ROOT / ".venv/bin/python"]
         verifier = None
@@ -164,8 +167,11 @@ def receipt(settings, audit_python, args):
             "text_mode", "voice", "speed", "lang", "sample_rate", "chunk_chars", "continuous_context",
             "reference", "voice_files", "cache_version", "paragraph_pause", "sentence_pause", "unwrap")
     synthesis = {k: settings[k] for k in keys if k in settings}
-    synthesis.update(compatibility=COMPATIBILITY, runtime=probe(),
-                     revision=revision(settings.get("model")) if settings["engine"] != "fish" else None)
+    synthesis.update(compatibility=COMPATIBILITY, runtime=probe())
+    if settings["engine"] == "qwen-cpp":
+        synthesis.update(audio_cpp=settings["audio_cpp"], revision=settings["audio_cpp"]["revision"])
+    else:
+        synthesis["revision"] = revision(settings.get("model")) if settings["engine"] != "fish" else None
     if settings.get("reference_text"):
         synthesis["transcript_sha256"] = hashlib.sha256(settings["reference_text"].encode()).hexdigest()
     audit = None

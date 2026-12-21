@@ -705,3 +705,24 @@ soft clicks and clicks adjacent to speech. Silence, quiet speech fragments
 and a soft consonant control produced no flags. Nine of 15 isolated
 noise bursts were also flagged. One real example cannot establish accuracy
 on books. Preserve the original clip and flag the location for review.
+
+## Audio.cpp profile validation · December 21, 2026
+
+The opt-in `audio-cpp` profile passed the bundled two-chapter validation
+on Linux with the GTX 1080 Ti, side glass removed, portable audio.cpp
+0.9.8, Vulkan and the pinned Q8_0 v2 model. The guarded run kept the
+worker on two CPU cores. It reused the first chapter unchanged after the
+intentional interruption, then exported and validated 18.39 s of audio
+with chapter markers, synchronized JSON and WebVTT. Both acoustic checks
+passed without listening warnings. The final run peaked at 76.5°C CPU
+Tctl and 64°C GPU, with 5,249 MiB of free device memory at minimum.
+Startup, interruption, reloading and export dominate this small sample.
+Use the [longer comparison](#labeled-chapter-comparison--december-21-2026)
+for synthesis timings.
+
+The companion's queue worker also rendered the original prose and dialogue
+samples using the new profile. Both segment WAVs matched the persistent
+server benchmark byte for byte. A local mock receiver verified the M4B,
+synchronized JSON, VTT and metadata. A second plan skipped the completed
+sample. No real book, queue or remote library was used. A separate named
+job recognized both completed sample chapters without new synthesis.

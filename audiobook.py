@@ -66,6 +66,9 @@ VOICES = KOKORO_VOICES
 
 
 def list_voices(engine: str = "kokoro") -> None:
+    if engine == "qwen-cpp":
+        print("Qwen Base via audio.cpp uses --qwen-reference WAV and its matching transcript.")
+        return
     if engine == "fish":
         print("Fish Audio S2 Pro uses a synthetic/consented reference WAV and its transcript, not fixed presets.")
         return
@@ -493,8 +496,17 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
             return 0
     elif any(v is not None for v in (args.adapter, args.adapter_rate, args.adapter_model)):
         ap.error("adapter options require --engine adapter")
+    elif args.engine == "qwen-cpp":
+        if args.device not in ("auto", "vulkan"):
+            ap.error("qwen-cpp requires --device vulkan")
+        if args.speed != 1 or (args.lang or "en").lower() not in ("en", "english"):
+            ap.error("qwen-cpp supports English at natural speed only")
+        if not args.qwen_reference and not args.list_voices:
+            ap.error("qwen-cpp requires --qwen-reference WAV and a matching transcript")
     elif args.device not in ("auto", "cuda", "cpu"):
         ap.error("built-in engines require --device auto, cuda or cpu")
+    if args.engine != "qwen-cpp" and (args.audiocpp_server or args.qwen_gguf):
+        ap.error("--audiocpp-server and --qwen-gguf require --engine qwen-cpp")
 
     chapter_number = args.regen_chapter if args.regen_chapter is not None else args.accept_chapter
     if args.chapter_pronunciations and args.regen_chapter is None:
@@ -518,8 +530,10 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
     if args.list_voices:
         list_voices(args.engine)
         return 0
-    if args.engine != "qwen" and (args.qwen_dtype != "auto" or args.qwen_decoder != "auto" or args.qwen_reference or args.qwen_reference_text or args.qwen_base_text_mode):
-        ap.error("Qwen precision, decoder and reference options require --engine qwen")
+    if args.engine not in ("qwen", "qwen-cpp") and (args.qwen_reference or args.qwen_reference_text):
+        ap.error("Qwen reference options require --engine qwen or qwen-cpp")
+    if args.engine != "qwen" and (args.qwen_dtype != "auto" or args.qwen_decoder != "auto" or args.qwen_base_text_mode):
+        ap.error("Qwen precision, decoder and text mode options require --engine qwen")
     if args.fast or args.qwen_size == "0.6b":
         if args.engine != "qwen" or args.qwen_decoder != "staged" or not args.qwen_reference:
             ap.error("--fast and --qwen-size 0.6b require staged Qwen with a reference voice")
@@ -558,6 +572,8 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
         if not math.isfinite(pause) or not 0 <= pause <= 5:
             ap.error("pauses must be between 0 and 5 seconds")
     max_chars = 800 if args.engine in ("qwen", "vox", "fish") else 400
+    if args.engine == "qwen-cpp":
+        max_chars = 450
     if args.chunk_chars is not None and not 32 <= args.chunk_chars <= max_chars:
         ap.error(f"--chunk-chars must be between 32 and {max_chars}")
     if args.preview is not None and args.preview <= 0:
@@ -714,6 +730,10 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
             adapter_source = args.adapter.read_bytes()
             release = "adapter-v1 " + hashlib.sha256(adapter_source).hexdigest()
             device = args.device
+        elif args.engine == "qwen-cpp":
+            import qwen_cpp
+            cpp = qwen_cpp.resolve(args)
+            release, device, lang = cpp.version, "vulkan", "English"
         elif args.engine == "fish":
             release = audio_cpp_version(fish_executable)
             device = args.fish_backend or (args.device if args.device != "auto" else "vulkan")
@@ -725,6 +745,8 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
             device = resolve_device(args.engine, args.device)
         precision = qwen_precision(device, args.qwen_dtype) if args.engine == "qwen" else None
         decoder = qwen_decoder_device(device, precision, args.qwen_decoder) if args.engine == "qwen" else None
+        if args.engine == "qwen-cpp":
+            precision, decoder, text_mode = "Q8_0 v2", "audio.cpp", "icl"
         if args.engine == "vox":
             precision = vox_precision(device, args.vox_dtype)
     except PackageNotFoundError:
@@ -732,7 +754,7 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
     except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as exc:
         ap.error(str(exc))
 
-    limit = args.chunk_chars or {"kokoro": 320, "pocket": 400, "adapter": 400}.get(args.engine, 550)
+    limit = args.chunk_chars or {"kokoro": 320, "pocket": 400, "adapter": 400, "qwen-cpp": 450}.get(args.engine, 550)
     sample_rate = args.adapter_rate if args.engine == "adapter" else engine_sample_rate(args.engine)
 
     def render_name(mode):
@@ -740,7 +762,7 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
         if args.preview is not None:
             label = Path(voice).stem if args.engine in ("vox", "fish") else voice
             book_name += f"_preview_{args.chapter or 1}_{args.preview}_{args.engine}_{safe_name(label)}"
-            if args.engine in ("qwen", "vox", "fish"):
+            if args.engine in ("qwen", "qwen-cpp", "vox", "fish"):
                 book_name += "_" + cache_key({
                     "style": style, "precision": precision, "decoder": decoder,
                     "reference": reference_hash, "transcript": reference_text, "text_mode": mode,
@@ -775,6 +797,9 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
         settings["pronunciation_chunking"] = "source-first-v1"
     if args.engine == "adapter":
         settings.update(model=args.adapter_model, style=style)
+    if args.engine == "qwen-cpp":
+        settings.update(model=qwen_cpp.GGUF, audio_cpp=cpp.identity(), precision=precision, decoder=decoder,
+                        reference=reference_hash, reference_text=reference_text, text_mode=text_mode)
     if args.engine not in ("kokoro", "adapter") and args.speed != 1:
         settings["tempo_filter"] = tempo_filter(args.speed)
     if args.engine == "qwen":
@@ -1027,6 +1052,9 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
                     print(f"  Narration style: {style_label} | {precision}, decoder={decoder}", flush=True)
                     engine = load_engine(args.engine, voice, lang, args.speed, device, style, precision, decoder,
                                          str(args.qwen_reference) if args.qwen_reference else None, reference_text, text_mode)
+                elif args.engine == "qwen-cpp":
+                    engine = qwen_cpp.QwenCpp(cpp, args.qwen_reference, reference_text)
+                    stack.callback(engine.close)
                 elif args.engine == "vox":
                     engine = load_engine(args.engine, voice, lang, args.speed, device, style, precision,
                                          reference_text=reference_text)
@@ -1055,6 +1083,8 @@ def run(stack, *, after_chapter=None, batch_job=None) -> int:
                 if checking:
                     audit_entries.extend(entries)
 
+        if args.engine == "qwen-cpp" and engine is not None:
+            engine.close()
         if checking:
             # Release the TTS model before either kind of audio check.
             engine = None

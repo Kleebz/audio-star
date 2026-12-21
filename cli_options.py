@@ -105,7 +105,7 @@ def render_parser(command=None, *, launcher=False):
                        help="wait this many seconds between batch renders")
 
     group = ap.add_argument_group("Engine and voice")
-    group.add_argument("--engine", choices=["kokoro", "pocket", "qwen", "vox", "fish", "adapter"],
+    group.add_argument("--engine", choices=["kokoro", "pocket", "qwen", "qwen-cpp", "vox", "fish", "adapter"],
                        default="kokoro", help="select a built-in engine or local adapter")
     group.add_argument("--adapter", type=Path, help="trusted Python file implementing create(config)")
     group.add_argument("--adapter-model", help="model identifier including weights and runtime revision")
@@ -114,7 +114,7 @@ def render_parser(command=None, *, launcher=False):
     group.add_argument("--lang", default=None,
                        help="Kokoro language code. Pocket and Qwen default to English")
     group.add_argument("--speed", type=float, default=1.0, help="narration speed multiplier (default 1)")
-    group.add_argument("--device", default="auto", help="auto, cuda or cpu. Local adapters may define additional devices")
+    group.add_argument("--device", default="auto", help="auto, cuda or cpu. Use vulkan for qwen-cpp. Local adapters may define additional devices")
     group.add_argument("--list-voices", action="store_true", help="show voices for this engine")
     group.add_argument("--style", help="narration direction for Qwen, Vox, Fish or an adapter")
 
@@ -158,6 +158,10 @@ def render_parser(command=None, *, launcher=False):
     group.add_argument("--qwen-reference-text", type=Path, help="exact reference transcript. Defaults to reference WAV's .txt sibling")
     group.add_argument("--qwen-base-text-mode", choices=["full", "streaming"], default=None,
                        help="Qwen Base text conditioning mode")
+
+    group = ap.add_argument_group("Qwen Base via audio.cpp")
+    group.add_argument("--audiocpp-server", type=Path, help="local audio.cpp 0.9.8 Vulkan server executable")
+    group.add_argument("--qwen-gguf", type=Path, help="local 1.7B Base Q8_0 v2 GGUF")
 
     group = ap.add_argument_group("VoxCPM2")
     group.add_argument("--vox-dtype", choices=["auto", "float32", "float16", "bfloat16"], default="auto", help="VoxCPM2 precision")

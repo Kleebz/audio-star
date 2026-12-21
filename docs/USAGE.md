@@ -18,6 +18,23 @@ engine environment.
 - [Read-along EPUBs](#epub-read-along-export)
 - [Speech audit](#automatic-text-integrity-audit)
 
+## Use the audio.cpp profile
+
+After [Linux Vulkan setup](INSTALL.md#qwen-via-audiocpp), select
+`audio-cpp` for a new desktop queue or specify it on the command line.
+
+```sh
+./render_book.sh --profile audio-cpp "book.epub" --preview 150
+./render_book.sh --profile audio-cpp "book.epub" --preflight
+./render_book.sh --profile audio-cpp "book.epub"
+```
+
+The same selector works with `--batch` and [new named jobs](ENVIRONMENTS.md).
+Use the original profile when resuming existing books. Completed WAVs can be
+reused within that profile. A new audio.cpp process starts only when a
+passage needs synthesis. Running the same inputs with seed 342 can produce
+the same take, including any artifacts. Listen before accepting repairs.
+
 ## Quality-first full-book workflow
 
 After installing the [Qwen environment](INSTALL.md#faster-qwen-on-the-gtx-1080-ti), use the quality-profile

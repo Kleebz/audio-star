@@ -17,10 +17,10 @@ CLI flags can override individual settings.
 | `--cooldown SECONDS` | 0 | Wait between books in a batch |
 | `-h`, `--help` | off | Show the short guide with examples |
 | `--help-all` | off | Show grouped options for all engines and profiles |
-| `--engine` | `kokoro` | `kokoro`, `pocket`, `qwen`, `vox`, `fish` or `adapter` |
+| `--engine` | `kokoro` | `kokoro`, `pocket`, `qwen`, `qwen-cpp`, `vox`, `fish` or `adapter` |
 | `--voice` | engine default | Built-in voice, Kokoro blend or Vox/Fish reference WAV |
 | `--lang` | inferred | Kokoro language code; Pocket/Qwen default to English; Vox/Fish auto-detect |
-| `--device` | `auto` | `auto`, `cpu` or `cuda` for built-ins (Pocket CUDA experimental). Adapters define their own devices. |
+| `--device` | `auto` | `auto`, `cpu` or `cuda` for most built-ins, `vulkan` for `qwen-cpp`. Adapters define their own devices. |
 | `--style` | audiobook direction | Qwen preset, Vox or Fish: natural-language acting instruction |
 | `--qwen-dtype` | `auto` | Qwen: `auto`, `float32`, `float16`, `bfloat16` |
 | `--qwen-decoder` | `auto` (`staged` via launcher) | Qwen: `cpu`, simultaneous `cuda`, or separate `staged` GPU passes; auto offloads FP32 |
@@ -30,6 +30,8 @@ CLI flags can override individual settings.
 | `--qwen-base-text-mode` | `full` | Qwen Base: full or incremental (`streaming`) text conditioning; compare for pacing |
 | `--vox-dtype` | `auto` | Vox: runtime precision (FP16 on Pascal for GPU) |
 | `--vox-reference-text` | — | Vox: exact transcript for continuation conditioning |
+| `--audiocpp-server` | portable install | qwen-cpp Linux Vulkan server executable |
+| `--qwen-gguf` | pinned local snapshot | qwen-cpp 1.7B Base Q8_0 v2 [weights](INSTALL.md#qwen-via-audiocpp) |
 | `--audiocpp` | auto-detect | Fish: local audio.cpp executable |
 | `--fish-model` | auto-detect | Fish: local GGUF checkpoint |
 | `--fish-backend` | `vulkan` | Fish: Vulkan, CUDA or CPU |
@@ -38,7 +40,7 @@ CLI flags can override individual settings.
 | `--speed` | 1.0 | Speech speed, 0.5–2.0 |
 | `--paragraph-pause` | 0.45 | Added silence after paragraphs, seconds |
 | `--sentence-pause` | 0.15 | Added silence at within-paragraph segment joins, seconds |
-| `--chunk-chars` | engine-specific | 32–400 chars (Kokoro/Pocket), up to 800 Qwen/Vox/Fish; defaults 320/400/550/550/550 |
+| `--chunk-chars` | engine-specific | 32–400 chars (Kokoro/Pocket), 32–450 for qwen-cpp, up to 800 Qwen/Vox/Fish; defaults 320/400/550/550/550 |
 | `--continuous-context` | off | Group short adjacent paragraphs/heading within a segment for contextual delivery; experiment with Qwen/Vox |
 | `--pronunciations` | — | JSON pronunciation overrides |
 | `--audio-checks` | on in the launcher and built-in Qwen profiles | Check replay, long pauses and volume without transcription |

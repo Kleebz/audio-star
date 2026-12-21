@@ -50,6 +50,7 @@ include private profile names, so review the output before sharing it.
 | Name | Environment | Intended path | Evidence |
 | --- | --- | --- | --- |
 | gtx-1080-ti | .venv-qwen-fast | Faster-Qwen 1.7B, staged CUDA FP32, audio checks | Maintainer verified on Linux GTX 1080 Ti |
+| [audio-cpp](INSTALL.md#qwen-via-audiocpp) | .venv | Qwen3-TTS 1.7B Base Q8_0 v2, persistent Vulkan server | Experimental Linux profile tested on GTX 1080 Ti |
 | kokoro-cpu | .venv | Kokoro af_heart, CPU, no audit | Two-chapter smoke test on Linux Ryzen 3900X |
 | qwen-auto | .venv-qwen | Standard Qwen, auto device and precision, audio checks | Two-chapter smoke test on Linux GTX 1080 Ti, CUDA FP16 |
 | adapter-example | .venv | Synthetic tone, CPU, no weights | Pipeline exercise only |

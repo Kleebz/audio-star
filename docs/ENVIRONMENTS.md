@@ -69,6 +69,10 @@ to restore.
   resolved profile flags, compatibility level, local Qwen revision, verifier
   and hashes of the selected reference files. Changing a profile file later
   leaves its saved snapshot intact.
+- The `audio-cpp` profile pins the local server build, adjacent GGML
+  libraries, exact GGUF checksum, narrator and transcript. Its waveform
+  checkpoints are separate from staged Qwen speech tokens. Preserve the
+  portable installation and model snapshot for the life of the job.
 - The render cache contains `runtime.json`. A full library export also saves
   a private runtime report in `out/reports/`. Synthesis and audit/export
   details are separate. Audit language or bitrate changes can reuse the same

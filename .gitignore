@@ -64,6 +64,7 @@ desktop.ini
 # Only reviewed, public templates belong in this list.
 /profiles/*
 !/profiles/adapter-example.toml
+!/profiles/audio-cpp.toml
 !/profiles/gtx-1080-ti.toml
 !/profiles/kokoro-cpu.toml
 !/profiles/qwen-auto.toml

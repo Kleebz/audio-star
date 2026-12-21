@@ -7,6 +7,12 @@ sync JSON. Existing pins preserve their original verification settings.
 See [checking a finished book](docs/USAGE.md#check-an-already-delivered-book).
 See the [results and decisions](#results-and-next-decision).
 
+The subsequent [audio.cpp study](BENCHMARKS.md#labeled-chapter-comparison--december-21-2026)
+led to an opt-in [Linux Vulkan profile](docs/INSTALL.md#qwen-via-audiocpp).
+It uses the shared WAV checkpoint and publication workflow. Existing
+production selections stay in place. Defer narrator scoring, additional
+noise detection and automated repair pending evidence from listening.
+
 The desktop workflow lives in the sibling audio-star-to-library app. See [managed jobs](docs/ENVIRONMENTS.md),
 [guarded comparisons](docs/VALIDATION.md#isolated-timing-and-listening-trials)
 and [findings](BENCHMARKS.md#open-panel-follow-up--december-20-2026).
