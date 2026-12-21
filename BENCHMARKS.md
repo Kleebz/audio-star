@@ -1,6 +1,9 @@
 # Local narration comparison · December 12, 2026
 
-**Launcher default since December 13, 2026 — Faster-Qwen 1.7B, 64 kbps AAC.** On a GTX 1080 Ti, changing
+**December 21 update** · The workstation now uses [audio.cpp](#audiocpp-profile-validation--december-21-2026)
+for new books. Faster-Qwen remains available for earlier jobs and rollback.
+
+**December 13 selection** · Faster-Qwen 1.7B, 64 kbps AAC. On a GTX 1080 Ti, changing
 the runtime cut the time for two passages from 63.65 to 28.71 seconds at
 1.7B and FP32. Changing only the model size saved VRAM but essentially no
 synthesis time. The smaller model with CUDA graphs was the fastest. The listener
@@ -708,7 +711,7 @@ on books. Preserve the original clip and flag the location for review.
 
 ## Audio.cpp profile validation · December 21, 2026
 
-The opt-in `audio-cpp` profile passed the bundled two-chapter validation
+The `audio-cpp` profile passed the bundled two-chapter validation
 on Linux with the GTX 1080 Ti, side glass removed, portable audio.cpp
 0.9.8, Vulkan and the pinned Q8_0 v2 model. The guarded run kept the
 worker on two CPU cores. It reused the first chapter unchanged after the

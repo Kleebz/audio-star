@@ -7,9 +7,10 @@ matching the request. Read specialist guides only when needed.
 ## 1. Give a command or render a book
 
 Use the user's established profile and narrator. On the maintainer's Linux
-GTX 1080 Ti machine the default launcher is already configured for
-Faster-Qwen 1.7B, the American literary narrator, staged FP32 CUDA,
-local audit, synchronized text and a 64 kbps M4B.
+GTX 1080 Ti machine the promoted profile is `audio-cpp` (Qwen3-TTS 1.7B Base
+Q8_0 v2, Vulkan, American literary narrator, acoustic checks, synchronized
+text and a 64 kbps M4B). Check `python3 environments.py --status` for
+the current selection. Without a promotion the launcher uses Faster-Qwen.
 
 ```sh
 ./render_book.sh "book.epub"
@@ -36,8 +37,8 @@ and flat output. Use `--help` for common flags and `--help-all` for all flags.
   Compare natural sentence pacing across excerpts. Start with two short
   previews at 1.0× and leave the default narrator unchanged.
 - Repeat the exact command to resume. Preserve source files, voices, model
-  weights and `.cache/audio-star-renders/`. Use `--no-fast` for older
-  standard Qwen books. See [recovery](docs/USAGE.md#output-and-resume)
+  weights and `.cache/audio-star-renders/`. For unnamed
+  older books use `--fast` for Faster-Qwen or `--no-fast` for standard Qwen. See [recovery](docs/USAGE.md#output-and-resume)
   for CPU cache migration, token restoration and cached exports.
 - To replace a chapter, append `--regen-chapter N` to the original command.
   After listening approval, replace it with `--accept-chapter N`.

@@ -1,4 +1,4 @@
-# Equivalent to the default Linux launcher on the maintainer's workstation.
+# Original CUDA launcher profile for Faster-Qwen renders and rollback.
 engine = "qwen"
 environment = ".venv-qwen-fast"
 support = "maintainer-verified"

@@ -15,18 +15,25 @@ fi
 tool=false
 profile=false
 job=false
+legacy=false
 if [[ $# == 0 ]]; then exec python3 "$root/cli_options.py"; fi
 for arg in "$@"; do
-  case "$arg" in
+  case "${arg%%=*}" in
     --) break ;;
-    --job|--job=*) job=true ;;
-    --profile|--profile=*|--list-profiles) profile=true ;;
+    --job) job=true ;;
+    --profile|--list-profiles) profile=true ;;
+    --fast|--no-fast|--reuse-cpu-cache|--qwen-decoder|--qwen-dtype|--qwen-size|--qwen-base-text-mode) legacy=true ;;
     -h|--help|--help-all) exec python3 "$root/cli_options.py" "$@" ;;
     --doctor|--validate) tool=true ;;
   esac
 done
 if [[ "$job" == true ]]; then exec python3 "$root/environments.py" "$@"; fi
 if [[ "$profile" == true ]]; then exec python3 "$root/profile_cli.py" "$@"; fi
+# Follow this checkout's promotion, including rollback. Explicit staged Qwen
+# options still select the original launch path for earlier books.
+if [[ "$legacy" == false && -f "$root/.cache/audio-star-environments/defaults.json" ]]; then
+  exec python3 "$root/environments.py" launch "$@"
+fi
 if [[ "$tool" == true ]]; then
   exec python3 "$root/profile_cli.py" --profile gtx-1080-ti "$@"
 fi

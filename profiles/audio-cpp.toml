@@ -1,7 +1,7 @@
 # Tested with the portable Linux Vulkan server and Qwen3-TTS 1.7B Base Q8_0 v2.
 engine = "qwen-cpp"
 environment = ".venv"
-support = "experimental"
+support = "maintainer-verified"
 
 [options]
 device = "vulkan"

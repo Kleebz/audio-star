@@ -1,6 +1,6 @@
 # Audio-Star implementation plan
 
-Updated December 21, 2026. Keep Faster-Qwen 1.7B. New launcher and
+Updated December 21, 2026. Keep Faster-Qwen 1.7B available for rollback. New launcher and
 built-in Qwen jobs use acoustic checks by default. Whisper transcription
 is optional during rendering and available on a finished M4B with its
 sync JSON. Existing pins preserve their original verification settings.
@@ -8,9 +8,10 @@ See [checking a finished book](docs/USAGE.md#check-an-already-delivered-book).
 See the [results and decisions](#results-and-next-decision).
 
 The subsequent [audio.cpp study](BENCHMARKS.md#labeled-chapter-comparison--december-21-2026)
-led to an opt-in [Linux Vulkan profile](docs/INSTALL.md#qwen-via-audiocpp).
-It uses the shared WAV checkpoint and publication workflow. Existing
-production selections stay in place. Defer narrator scoring, additional
+led to the [Linux Vulkan profile](docs/INSTALL.md#qwen-via-audiocpp).
+The maintainer promoted `audio-cpp` for new workstation renders, named jobs
+and desktop imports. It uses the shared WAV checkpoint and publication
+workflow. Saved jobs keep their original settings. Defer narrator scoring, additional
 noise detection and automated repair pending evidence from listening.
 
 The desktop workflow lives in the sibling audio-star-to-library app. See [managed jobs](docs/ENVIRONMENTS.md),

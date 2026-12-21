@@ -4,8 +4,8 @@ Use `./render_book.sh --help` for a short guide and `--help-all` for
 the full list. Both work before installing speech dependencies.
 The [usage guide](USAGE.md) has worked examples.
 
-The table lists direct Python defaults. The Bash launcher selects the
-Faster-Qwen CUDA setup. A [profile](HARDWARE.md) supplies its own defaults.
+The table lists direct Python defaults. The Bash launcher uses the
+[promoted profile](ENVIRONMENTS.md) or Faster-Qwen CUDA when unset. A [profile](HARDWARE.md) supplies its own defaults.
 CLI flags can override individual settings.
 
 | Flag | Default | Description |
@@ -23,7 +23,7 @@ CLI flags can override individual settings.
 | `--device` | `auto` | `auto`, `cpu` or `cuda` for most built-ins, `vulkan` for `qwen-cpp`. Adapters define their own devices. |
 | `--style` | audiobook direction | Qwen preset, Vox or Fish: natural-language acting instruction |
 | `--qwen-dtype` | `auto` | Qwen: `auto`, `float32`, `float16`, `bfloat16` |
-| `--qwen-decoder` | `auto` (`staged` via launcher) | Qwen: `cpu`, simultaneous `cuda`, or separate `staged` GPU passes; auto offloads FP32 |
+| `--qwen-decoder` | `auto` (`staged` with Faster-Qwen) | Qwen: `cpu`, simultaneous `cuda`, or separate `staged` GPU passes; auto offloads FP32 |
 | `--reuse-cpu-cache` | off | Explicitly import matching CPU-decoded WAVs into a staged render without changing the source cache |
 | `--qwen-reference` | — | Qwen Base: reference WAV for a consistent custom narrator |
 | `--qwen-reference-text` | matching TXT | Exact reference transcript |
@@ -74,9 +74,9 @@ CLI flags can override individual settings.
 | `--bitrate KBPS` | 96 (64 via launcher) | Compressed audio bitrate |
 | `--title`, `--author` | EPUB metadata / filename | Library metadata |
 | `--cover PATH`, `--no-cover` | source EPUB cover | Specify an alternate local image, or omit cover art |
-| `--fast` / `--no-fast` | off (on via launcher) | Use staged FP32 CUDA graphs or select standard Qwen |
+| `--fast` / `--no-fast` | off (on for Faster-Qwen) | Use staged FP32 CUDA graphs or select standard Qwen |
 | `--qwen-size` | `1.7b` | Select `1.7b` or `0.6b` for staged Base narration |
-| `--compact-cache` | off (on via launcher) | Reclaim token-backed WAVs in new staged caches after verified success |
+| `--compact-cache` | off (on for staged Qwen) | Reclaim token-backed WAVs in new staged caches after verified success |
 | `--keep-cache` | off | Keep speech tokens, chapter/segment WAVs and verifier checkpoints for other exports |
 | `--cached-only` | off | Fail rather than synthesize if the required complete chapter cache is missing |
 | `--cache-status` | off | Show reusable chapters, decoded segments and token-only checkpoints without rendering |

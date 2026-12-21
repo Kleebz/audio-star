@@ -43,6 +43,15 @@ def test_managed_resume_and_rollback(profiles, monkeypatch):
     assert not (env.STATE / "jobs/old.json").stat().st_mode & 0o077
 
 
+def test_desktop_parent_path_can_check_terminal_pin(monkeypatch):
+    python = Path(sys.executable)
+    pin = env.inventory(python)
+    entry = python.parent / ".." / python.parent.name / python.name
+    monkeypatch.setattr(sys, "executable", str(entry))
+    assert env.inventory(python) == pin
+    assert env.inventory(entry)["python"] == str(entry)
+
+
 def test_runtime_guard(profiles):
     pin = env.snapshot(profiles[0])
     pin["runtime"]["version"] = "changed"
@@ -171,3 +180,22 @@ def test_light_check_snapshot_is_independent_of_whisper(profiles, monkeypatch):
     assert env.whisper_flags(["--audio-checks", "--no-audit"]) == ["--audit"]
     assert "--audit" in env.whisper_flags(pin["flags"])
     assert "--audit" not in pin["flags"]
+
+
+def test_unnamed_launch_follows_promotion_and_rollback(profiles, monkeypatch):
+    calls = []
+    monkeypatch.setattr(env.os, "execv", lambda python, command: calls.append(command))
+    original, candidate = profiles
+    env.promote(original)
+    env.promote(candidate)
+    Path(candidate).write_text(Path(original).read_text())
+    args = ["a book.txt", "--preview", "12"]
+    env.launch(args)
+    assert "--adapter-model=candidate" in calls[-1]
+    assert calls[-1][-3:] == args
+    with pytest.raises(ValueError, match="changed since promotion"):
+        env.launch(["--validate"])
+    env.promote()
+    env.launch(args)
+    assert "--adapter-model=original" in calls[-1]
+    assert not (env.STATE / "jobs").exists()

@@ -57,7 +57,9 @@ def probe(audit=False):
 def inventory(python, audit=False):
     if not Path(python).is_file():
         raise ValueError(f"Missing saved interpreter {python}. Restore the original environment.")
-    if os.path.abspath(python) == os.path.abspath(sys.executable):
+    # The desktop app enters via ../audio-star/.venv. A probe records the
+    # invocation path verbatim, so use the pinned spelling even for that venv.
+    if str(python) == sys.executable:
         return probe(audit)
     cmd = [str(python), "-B", str(Path(__file__).resolve()), "probe-audit" if audit else "probe"]
     return json.loads(subprocess.check_output(cmd, text=True, timeout=30))
@@ -202,6 +204,30 @@ def production():
     return defaults().get("production")
 
 
+def launch(argv):
+    """Use the promoted snapshot for an ordinary, unnamed launcher command."""
+    pin = production()
+    if not pin:
+        raise ValueError("Missing production snapshot. Choose an explicit --profile.")
+    options = argv[:argv.index("--")] if "--" in argv else argv
+    if "--doctor" in options or "--validate" in options:
+        from profile_cli import dispatch
+        # Doctor must work even if the saved interpreter or assets are missing.
+        if "--validate" in options:
+            python, flags = check(pin)
+            profile = load_profile(pin["selector"])
+            if str(profile.python) != python or profile.flags() != flags:
+                raise ValueError("Profile changed since promotion. Use --profile to test the edited version.")
+        return dispatch(["--profile", pin["selector"], *argv])
+    if any(arg.split("=")[0] == "--engine" for arg in options):
+        raise ValueError("Choose --profile to change the production engine and runtime together.")
+    python, flags = check(pin)
+    narrator = os.getenv("AUDIOSTAR_NARRATOR")
+    if narrator and any(flag.startswith("--qwen-reference=") for flag in flags):
+        flags = [*flags, "--qwen-reference", narrator]
+    os.execv(python, [python, str(ROOT / "audiobook.py"), *flags, *argv])
+
+
 def promote(selector=None):
     previous = defaults()
     candidate = snapshot(selector) if selector else previous.get("previous")
@@ -271,6 +297,11 @@ def managed(name, selector, argv):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    if argv[:1] == ["launch"]:
+        try:
+            return launch(argv[1:])
+        except (KeyError, ValueError, OSError, subprocess.SubprocessError) as exc:
+            parser.error(str(exc))
     actions = parser.add_mutually_exclusive_group(required=True)
     actions.add_argument("--promote", metavar="PROFILE")
     actions.add_argument("--rollback", action="store_true")

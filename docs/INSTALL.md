@@ -17,7 +17,8 @@ For a CPU start with [Kokoro](../README.md#install).
 | [VoxCPM2](https://huggingface.co/openbmb/VoxCPM2) | Expressive 2B model, custom/reference voices, native 48 kHz output | CPU or compatible NVIDIA GPU | Reference WAV |
 | [Pocket TTS](https://github.com/kyutai-labs/pocket-tts) | An alternative set of natural-sounding voices and conversational prosody | CPU, optional experimental CUDA | `alba` |
 
-Direct Python defaults to Kokoro. The Bash launcher defaults to Faster-Qwen.
+Direct Python defaults to Kokoro. The Bash launcher uses the
+[promoted profile](ENVIRONMENTS.md) or Faster-Qwen when unset.
 All included engines generate audio locally after the initial model and
 voice downloads. Try **Qwen3-TTS 1.7B** for expressive dialogue. Quality
 varies by voice, text and language. Audition a passage before starting a
@@ -119,8 +120,9 @@ and its transcript, one thread, 24 kHz mono WAV checkpoints, acoustic checks
 and a synchronized 64 kbps M4B. Keep space for segment and chapter WAVs.
 Repeat the same command to resume. Changing the backend creates a distinct
 cache. Use a separate output directory for another edition of an existing
-book. Choose `gtx-1080-ti` for Faster-Qwen. Existing jobs keep their saved
-profile. See [versions and rollback](ENVIRONMENTS.md).
+book. After listening approval, run `python3 environments.py --promote audio-cpp`
+to make it the local default. Choose `gtx-1080-ti` for Faster-Qwen. Existing
+saved jobs retain their settings. See [versions and rollback](ENVIRONMENTS.md).
 
 ### Faster-Qwen on the GTX 1080 Ti
 
@@ -131,7 +133,7 @@ replay, silence and level checks. Full Whisper verification is optional.
 python3.12 -m venv .venv-qwen-fast
 .venv-qwen-fast/bin/python -m pip install torch==2.8.0 torchaudio==2.8.0 --index-url https://download.pytorch.org/whl/cu126
 .venv-qwen-fast/bin/python -m pip install -r requirements-qwen-fast.txt
-./render_book.sh samples/book_pipeline_smoke.txt --no-offline
+./render_book.sh --fast samples/book_pipeline_smoke.txt --no-offline
 ```
 
 For [optional transcription](USAGE.md#automatic-text-integrity-audit), use

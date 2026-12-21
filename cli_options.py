@@ -20,7 +20,7 @@ def print_help(argv, *, launcher=False):
         tool_parser(tool, command).print_help()
     else:
         example = command if launcher else command + " --profile kokoro-cpu"
-        default = ("The launcher uses Faster-Qwen on CUDA. Use --profile kokoro-cpu for CPU."
+        default = ("Uses the promoted profile, or Faster-Qwen if unset. Use --profile kokoro-cpu for CPU."
                    if launcher else "Direct Python uses Kokoro. Select a profile for library output.")
         managed = "  --job NAME           Save or resume an offline profile and command\n" if launcher else ""
         print(f"""Audio-Star | Turn an EPUB or TXT file into a local audiobook
@@ -73,7 +73,7 @@ def tool_parser(tool, command="python3 audiobook.py"):
 
 
 def render_parser(command=None, *, launcher=False):
-    defaults = ("The launcher uses Faster-Qwen on CUDA, library output, 64 kbps M4B and offline mode."
+    defaults = ("The launcher uses the promoted profile or, if unset, Faster-Qwen on CUDA. Profiles default to offline 64 kbps M4B library output."
                 if launcher else "Direct Python defaults to Kokoro, flat output and 96 kbps M4B.")
     ap = argparse.ArgumentParser(
         prog=command, usage="%(prog)s (BOOK | --batch DIRECTORY) [options]",
@@ -150,7 +150,7 @@ def render_parser(command=None, *, launcher=False):
     group.add_argument("--qwen-decoder", choices=["auto", "cpu", "cuda", "staged"], default="auto",
                        help="use staged CUDA to generate speech tokens and decode them in separate passes")
     group.add_argument("--fast", action=argparse.BooleanOptionalAction, default=False,
-                       help="use staged FP32 Faster-Qwen (launcher default). Use --no-fast for standard Qwen")
+                       help="use staged FP32 Faster-Qwen. Use --no-fast for standard Qwen")
     group.add_argument("--qwen-size", choices=["1.7b", "0.6b"], default="1.7b", help="staged Qwen Base model size")
     group.add_argument("--reuse-cpu-cache", action="store_true",
                        help="explicitly reuse otherwise identical cached CPU-decoded WAVs in staged Qwen renders")

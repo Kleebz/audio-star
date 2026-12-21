@@ -1,6 +1,7 @@
 # Keep a render on its original runtime
 
-The ordinary launcher still uses its previous defaults. The desktop app
+The launcher, new named jobs and desktop app share this checkout's
+production selection. Without a promotion they use Faster-Qwen. The desktop app
 saves a profile snapshot automatically when you accept a job. For the same
 protection from a terminal, give the job a name. Run from the checkout.
 
@@ -46,9 +47,16 @@ separate edition use a different output **and** cache directory.
 ~~~
 
 Only after listening approval, use the following commands individually.
-Promotion changes what **new named jobs** and the desktop **Production**
-choice select. Explicit profiles, ordinary launcher commands and existing
-jobs keep their own settings.
+For example, replace `candidate` with `audio-cpp` to select offline Vulkan.
+Promotion affects **ordinary launcher commands**, **new named jobs** and the
+desktop **Production** choice. Bare `--doctor` and `--validate` target the
+promoted profile. Explicit profiles and saved jobs keep their own settings.
+
+An unnamed command has no saved job pin. After changing production, resume
+older Faster-Qwen books with `./render_book.sh --fast "book.epub"` and their
+original options. Use `--no-fast` for standard Qwen. Staged Qwen decoder,
+precision, model size, text mode and CPU cache migration flags also select
+the original launch path. Keep the original cache and output directories.
 
 ~~~sh
 python3 environments.py --promote candidate

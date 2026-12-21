@@ -37,21 +37,21 @@ the same take, including any artifacts. Listen before accepting repairs.
 
 ## Quality-first full-book workflow
 
-After installing the [Qwen environment](INSTALL.md#faster-qwen-on-the-gtx-1080-ti), use the quality-profile
-launcher on Linux (the selected synthetic narrator is bundled):
+The launcher uses the [promoted profile](ENVIRONMENTS.md) for single books
+and batches. Check it before resuming an unnamed book. An unset selection
+uses [Faster-Qwen](INSTALL.md#faster-qwen-on-the-gtx-1080-ti).
 
 ```sh
+python3 environments.py --status
 ./render_book.sh book.epub
 ```
 
-It uses Faster-Qwen with Qwen3-TTS 1.7B Base in FP32, separate GPU generation and
-GPU waveform-decoding passes (only one model occupies VRAM at a time),
-full-text conditioning per segment, natural speed, chapter-aware segments, local
-audio checks, synchronized text companions, and 64 kbps AAC in a
-single M4B with chapter markers.
-The bundled narrator is `voices/american-literary.wav`; override it with
-`--qwen-reference voices/another-narrator.wav`. The launcher assumes the Qwen
-model is already cached. Use `--no-offline` if downloads are needed.
+On the maintainer's GTX 1080 Ti, `audio-cpp` runs Qwen3-TTS 1.7B Base
+Q8_0 v2 on Vulkan. It keeps WAV checkpoints, runs local audio checks and
+exports synchronized text and a 64 kbps chaptered M4B. The bundled narrator
+is `voices/american-literary.wav`. Override it with
+`--qwen-reference voices/another-narrator.wav`. Install the model locally
+before rendering.
 
 ```sh
 ./render_book.sh book.epub --inspect
@@ -84,6 +84,8 @@ The library uses clean titles. Profile suffixes remain on caches, previews
 and legacy flat exports.
 
 ```sh
+# Resume a Faster-Qwen book started before promoting audio-cpp.
+./render_book.sh --fast book.epub
 # Resume a standard Qwen render started before the switch to Faster-Qwen.
 ./render_book.sh book.epub --no-fast --cache-status
 ./render_book.sh book.epub --no-fast
@@ -446,7 +448,7 @@ Compressed output is probed and decoded through the end. Interrupted or
 failed renders retain checkpoints. An audit marked for review keeps the WAVs
 for listening even if cleanup was requested.
 
-- The launcher enables `--compact-cache`. New staged jobs retain settings,
+- The audio.cpp profile retains WAV checkpoints. Staged Qwen enables `--compact-cache`. New staged jobs retain settings,
   tokens and transcripts. Only chapters with complete, valid WAVs and token
   checkpoints are eligible for WAV removal. Old unmarked caches and imported
   audio without tokens are preserved. Peak disk use still includes all WAVs.
