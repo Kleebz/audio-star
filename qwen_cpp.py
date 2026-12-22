@@ -21,6 +21,8 @@ GGUF = "Qwen3-TTS-12Hz-1.7B-Base-GGUF/qwen3-tts-12hz-1.7b-base-q8_0_v2.gguf"
 MODEL_SHA256 = "92641a8022d521efd79a5db45e952589b3f2b781680f9abfcf26f075d37b86c6"
 SEED = 342
 RATE = 24000
+SPEECH_TIMEOUT_SECONDS = 180
+RECOVERY_CHUNK_CHARS = 170
 
 
 def paths(args):
@@ -92,7 +94,7 @@ class _Connection(http.client.HTTPConnection):
 
 
 def request(path, endpoint, body=None):
-    conn = _Connection(path, 180 if body else 2)
+    conn = _Connection(path, SPEECH_TIMEOUT_SECONDS if body else 2)
     try:
         conn.request("POST" if body else "GET", endpoint, json.dumps(body).encode() if body else None,
                      {"Content-Type": "application/json", "Connection": "close"})
@@ -143,12 +145,47 @@ class QwenCpp:
         raise TimeoutError("Timed out starting the local audio.cpp server.")
 
     def synthesize(self, text):
-        import soundfile as sf
         if self.process is None:
             self.start()
         body = dict(model="base", input=text, response_format="wav", voice_ref=self.reference,
                     reference_text=self.transcript,
                     options=dict(language="en", seed=SEED, x_vector_only_mode=False))
+        try:
+            return self._speech(body)
+        except TimeoutError:
+            print("audio.cpp speech request timed out. Restarting the server and retrying this passage once.",
+                  flush=True)
+            self.close()
+            self.start()
+            try:
+                return self._speech(body)
+            except TimeoutError:
+                return self._recover_passage(body)
+
+    def _recover_passage(self, body):
+        import numpy as np
+        from narration import clean_audio, prepare_chunks
+
+        text = body["input"]
+        parts = prepare_chunks(text, RECOVERY_CHUNK_CHARS, continuous_context=True)
+        if len(parts) < 2 or [word for part in parts for word in part.text.split()] != text.split():
+            raise TimeoutError("audio.cpp speech request timed out again after one retry.")
+        print(f"audio.cpp timed out again. Rendering this passage in {len(parts)} shorter pieces.", flush=True)
+        self.close()
+        self.start()
+        audio = []
+        for index, part in enumerate(parts, 1):
+            try:
+                audio.append(clean_audio(self._speech({**body, "input": part.text}), RATE))
+            except TimeoutError as exc:
+                raise TimeoutError(f"audio.cpp timed out on piece {index}/{len(parts)} of the passage.") from exc
+            if index < len(parts):
+                audio.append(np.zeros(round(RATE * part.pause), dtype=np.float32))
+        return np.concatenate(audio)
+
+    def _speech(self, body):
+        import soundfile as sf
+
         data = request(self.socket, "/v1/audio/speech", body)
         # libsndfile can decode a truncated WAV as shorter, valid speech.
         if data[:4] != b"RIFF" or int.from_bytes(data[4:8], "little") + 8 != len(data):
@@ -168,8 +205,12 @@ class QwenCpp:
                     self.process.kill()
                     self.process.wait()
         finally:
-            if self.directory is not None:
-                self.directory.cleanup()
+            try:
+                if self.directory is not None:
+                    self.directory.cleanup()
+            finally:
+                self.directory = None
+                self.process = None
 
 
 if __name__ == "__main__":
